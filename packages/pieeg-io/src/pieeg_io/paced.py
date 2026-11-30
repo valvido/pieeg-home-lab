@@ -22,6 +22,8 @@ What can be set:
     own_share     the share of beats that are the person's own (the device holds back)
     fusion_share  the share of beats where the own beat and the paced one meet: a shape between
     spikes        the pacing pulse as a one-sample jump just before the paced QRS
+    stress_at     from this time (s) on the sinus node is "stressed": 15 per minute faster
+                  and much less variable. The ventricles don't follow it (with av independent)
 
 The waves are Gaussians, as in simulate.py: (time from the beat in s, height in µV, width in s)
 per lead. Each event is (time of the R peak or of the P wave, kind), kind one of "P", "own",
@@ -151,7 +153,8 @@ class PacedHeart:
     """Makes the events as time goes on. The truth of what it made is in .truth()."""
 
     def __init__(self, av="independent", lower_rate=60.0, atrial_rate=75.0, site="lbb",
-                 rate_response=False, own_share=0.0, fusion_share=0.0, av_delay=0.16, spikes=False, seed=1):
+                 rate_response=False, own_share=0.0, fusion_share=0.0, av_delay=0.16, spikes=False, seed=1,
+                 stress_at=None):
         if av not in AV_MODES:
             raise ValueError(f"av must be one of {AV_MODES}, got {av!r}")
         if site not in SITES:
@@ -160,7 +163,7 @@ class PacedHeart:
             raise ValueError("lower_rate must be 30 to 120 per minute")
         self.av, self.lower_rate, self.atrial_rate, self.site = av, float(lower_rate), float(atrial_rate), site
         self.rate_response, self.own_share, self.fusion_share = rate_response, own_share, fusion_share
-        self.av_delay, self.spikes = av_delay, spikes
+        self.av_delay, self.spikes, self.stress_at = av_delay, spikes, stress_at
         self.rng = random.Random(seed)
         self.events: list = []
         self._until = 0.0
@@ -184,6 +187,8 @@ class PacedHeart:
 
     def _p_after(self, p):
         """The sinus node: the rate follows the breath, and no two beats are quite alike."""
+        if self.stress_at is not None and p >= self.stress_at:
+            return p + 60.0 / (self.atrial_rate + 15) + 0.012 * math.sin(2 * math.pi * 0.23 * p) + self.rng.gauss(0, 0.005)
         return p + 60.0 / self.atrial_rate + 0.04 * math.sin(2 * math.pi * 0.23 * p) + self.rng.gauss(0, 0.008)
 
     def _ventricle(self, t_v):

@@ -138,7 +138,58 @@ def p_waves(resid: np.ndarray, fs: float) -> np.ndarray:
     if not len(bumps):
         return np.empty(0)
     height = max(20.0, 3.0 * float(np.percentile(live, 25)), 0.5 * float(np.percentile(props["peak_heights"], 90)))
-    return bumps[props["peak_heights"] >= height].astype(float)
+    peaks = bumps[props["peak_heights"] >= height]
+    # between two samples: the top of a parabola through the peak and its neighbours
+    out = peaks.astype(float)
+    inner = (peaks > 0) & (peaks < len(combined) - 1)
+    k = peaks[inner]
+    left, mid, right = combined[k - 1], combined[k], combined[k + 1]
+    bend = left - 2 * mid + right
+    with np.errstate(invalid="ignore", divide="ignore"):
+        shift = np.where(bend != 0, 0.5 * (left - right) / bend, 0.0)
+    out[inner] += np.clip(np.nan_to_num(shift), -0.5, 0.5)
+    return out
+
+
+P_MATCH = 0.9      # a P wave must look this much like the average P wave to be timed
+
+
+def refine_p(resid: np.ndarray, fs: float, peaks) -> np.ndarray:
+    """Time each P wave by lining it up with the average of all of them, in leads I, II, aVF
+    and V1 together; drop those that don't look like the others (often a P wave on what is
+    left of a T wave). For HRV from the P waves (atria.py), where a few ms count."""
+    peaks = np.asarray(peaks, dtype=float)
+    half, reach = round(0.08 * fs), round(0.03 * fs)
+    idx = [int(round(k)) for k in peaks if half + reach <= round(k) < len(resid) - half - reach]
+    if len(idx) < 5:
+        return np.empty(0)
+    leads = resid[:, list(P_LEADS)]
+    windows = np.array([leads[i - half:i + half + 1] for i in idx])
+    template = np.median(windows, axis=0)
+    template = template - template.mean(axis=0)
+    norm_t = np.sqrt(np.sum(template ** 2))
+    out = []
+    for i in idx:
+        if not np.all(np.any(leads[i - half - reach:i + half + reach + 1] != 0, axis=1)):
+            continue          # partly under a QRS that was blanked: its shape and time are not whole
+        scores = []
+        for s in range(-reach, reach + 1):
+            w = leads[i + s - half:i + s + half + 1]
+            w = w - w.mean(axis=0)
+            den = np.sqrt(np.sum(w ** 2)) * norm_t
+            scores.append(float(np.sum(w * template) / den) if den > 0 else 0.0)
+        scores = np.array(scores)
+        k = int(np.argmax(scores))
+        if scores[k] < P_MATCH:
+            continue
+        shift = 0.0
+        if 0 < k < len(scores) - 1:
+            left, mid, right = scores[k - 1], scores[k], scores[k + 1]
+            bend = left - 2 * mid + right
+            if bend != 0:
+                shift = float(np.clip(0.5 * (left - right) / bend, -0.5, 0.5))
+        out.append(i + k - reach + shift)
+    return np.array(out)
 
 
 def af_share(resid: np.ndarray, fs: float, r=(), p=()) -> float:
@@ -386,6 +437,8 @@ def context(det: dict | None, profile: dict | None) -> dict:
     av = det.get("av")
     if paced and kind == "tracking":
         av = "fixed"
+    elif has is True and p.get("reason") == "av-block" and kind != "tracking" and av != "af":
+        av = "independent"   # a complete AV block and a device that doesn't follow the atria
     lower = pick("lower_rate")
     out = {
         "paced": bool(paced), "source": "profile" if has is True else "detected" if paced else None,

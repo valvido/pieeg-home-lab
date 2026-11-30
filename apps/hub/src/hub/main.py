@@ -149,7 +149,7 @@ class History:
             if now - at > timedelta(hours=BASELINE_H):
                 return None
             keys = ("hr", "rmssd_ms", "sdnn_ms", "ln_rmssd", "ln_rmssd_sd", "hr_sd", "breathing", "beats",
-                    "share_normal", "posture", "at")
+                    "share_normal", "posture", "at", "basis")
             out = {**{k: r.get(k) for k in keys}, "source": "resting check"}
             if profile and profile.get("has_pacemaker") and str(profile.get("updated_at", "")) > str(r["at"]):
                 out["before_profile"] = True
