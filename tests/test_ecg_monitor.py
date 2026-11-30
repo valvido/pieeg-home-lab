@@ -12,6 +12,7 @@ from ecg import EcgConfig, findings, morphology, state
 from ecg.leads import LEADS, MATRIX, lead_ok, twelve_leads
 from ecg.monitor import Monitor
 from hub.main import create_app
+from pieeg_io.paced import render
 from pieeg_io.simulate import ECG_LEADS, ECG_WAVES, FS, ecg_channels, ecg_value
 
 BREATH_HZ = 0.25
@@ -32,10 +33,13 @@ PVC = {"I": (-1.2, 900.0), "II": (-0.8, 700.0), "V1": (1.5, 1200.0), "V2": (1.3,
        "V3": (0.6, 1000.0), "V4": (-0.4, 900.0), "V5": (-0.9, 900.0), "V6": (-1.0, 800.0)}
 
 
-def eight_channels(normal, early=(), ventricular=(), seconds=None, noise=6.0, seed=0, breathing=True):
+def eight_channels(normal, early=(), ventricular=(), seconds=None, noise=6.0, seed=0, breathing=True,
+                   paced=(), fusion=(), own=(), p_waves=(), site="lbb", spikes=False, af=False):
     """Raw board channels (samples, 8) like the simulator, with beats of three kinds at
-    the given times: normal, early with the usual shape, and ventricular."""
-    seconds = seconds or (max([*normal, *early, *ventricular]) + 1.0)
+    the given times: normal, early with the usual shape, and ventricular. With a pacemaker
+    (pieeg_io.paced): paced and fusion beats, own beats without a P wave, and P waves on
+    their own, at exactly the given times."""
+    seconds = seconds or (max([*normal, *early, *ventricular, *paced, *fusion, *own, *p_waves]) + 1.0)
     t = np.arange(int(seconds * FS)) / FS
     lead = {}
     for name, f in ECG_LEADS.items():
@@ -45,6 +49,12 @@ def eight_channels(normal, early=(), ventricular=(), seconds=None, noise=6.0, se
         lead[name] += waves(t, ventricular, [(0.0, g * h, 0.035), (0.30, -np.sign(g) * 350.0, 0.07)])
         if breathing:   # the R wave swings a little with the breath
             lead[name] *= 1 + 0.08 * np.sin(2 * np.pi * BREATH_HZ * t)
+    events = sorted([(x, "paced") for x in paced] + [(x, "fusion") for x in fusion]
+                    + [(x, "own") for x in own] + [(x, "P") for x in p_waves])
+    if events or af:
+        extra = render(t, events, site=site, af=af, spikes=spikes)
+        for name in lead:
+            lead[name] += extra[name]
     i, ii = lead["I"], lead["II"]
     ch = np.c_[i, ii, *[lead[f"V{k}"] + (i + ii) / 3 for k in range(1, 7)]]
     rng = np.random.default_rng(seed)

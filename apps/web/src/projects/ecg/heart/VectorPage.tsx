@@ -8,10 +8,10 @@ import {
 } from "./planes";
 import { createStage, label, toScene } from "./stage";
 import { PlayToggle, StatusBar, type PlayMode } from "./StatusBar";
-import { useLiveVcg } from "./useLiveVcg";
+import { pacedGroup, useLiveVcg } from "./useLiveVcg";
 import {
   angleBetween, frontalAxis, length, phaseAt, replayLoop, templateAt, waveAt,
-  type Template, type Vec3, type Wave,
+  type LiveVcg, type Template, type Vec3, type Wave,
 } from "./vcg";
 
 /**
@@ -47,10 +47,10 @@ const WAVE_TEXT: Record<Wave, [string, string]> = {
 
 const gainOf = (wave: Wave, magnify: boolean) => (wave === "P" && magnify ? P_GAIN : 1);
 
-/** The three loops of the average beat. */
-function loopsOf(t: Template, magnify: boolean): Loop[] {
+/** The three loops of the average beat. withP: false when the P waves are not part of it. */
+function loopsOf(t: Template, magnify: boolean, withP = true): Loop[] {
   const segments: [Loop["wave"], number, number][] = [
-    ["P", t.pOn - 0.01, t.pOff + 0.01],
+    ...(withP ? [["P", t.pOn - 0.01, t.pOff + 0.01] as [Loop["wave"], number, number]] : []),
     ["QRS", t.qrsOn, t.qrsOff],
     ["T", t.tOn - 0.01, t.tEnd + 0.01],
   ];
@@ -78,11 +78,19 @@ export function VectorPage() {
   const [magnify, setMagnify] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
   const [showHeart, setShowHeart] = useState(false);
-  const settings = useRef({ mode, paused, magnify, showAxes, showHeart });
-  settings.current = { mode, paused, magnify, showAxes, showHeart };
+  const [group, setGroup] = useState(0);
+  const pacing = status?.pacing ?? null;
+  // Independent atria or fibrillation: the P waves fall anywhere, they are not part of a paced average
+  const pApart = !!pacing?.paced && (pacing.av === "independent" || pacing.av === "af");
+  const settings = useRef({ mode, paused, magnify, showAxes, showHeart, group, pApart });
+  settings.current = { mode, paused, magnify, showAxes, showHeart, group, pApart };
+  /** The average beat shown: the chosen group's, else the most common one. */
+  const pick = (live: LiveVcg) => live.groups[settings.current.group] ?? live.template;
   /** The slowed replay: where in the average beat it is (s from the R peak). */
   const play = useRef({ rel: NaN, last: 0, shown: null as number | null });
   const loops = useRef<{ build: (t: Template | null, magnify: boolean) => void } | null>(null);
+  const statusRef = useRef(status);
+  statusRef.current = status;
 
   useEffect(() => {
     const el = box.current!;
@@ -116,12 +124,12 @@ export function VectorPage() {
     // --- 3D: the loops of the average beat, rebuilt once per beat ---
     const loopGroup = new THREE.Group();
     root.add(loopGroup);
-    const build = (t: Template | null, magnifyP: boolean) => {
+    const build = (t: Template | null, magnifyP: boolean, withP = true) => {
       loopGroup.traverse((o) => {
         if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
       });
       loopGroup.clear();
-      loops2d = t ? loopsOf(t, magnifyP) : [];
+      loops2d = t ? loopsOf(t, magnifyP, withP) : [];
       unit = 1000;
       if (t) {
         unit = 100;
@@ -139,7 +147,8 @@ export function VectorPage() {
         loopGroup.children[loopGroup.children.length - 1].userData.wave = loop.wave;
       }
     };
-    loops.current = { build };
+    loops.current = { build: (t, m) => build(t, m, !(settings.current.pApart && settings.current.group === pacedNow())) };
+    const pacedNow = () => pacedGroup(vcg.current.groups, statusRef.current?.pacing);
 
     // --- 3D: the arrow, the glowing tip and its comet ---
     const arrowMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.3 });
@@ -167,7 +176,7 @@ export function VectorPage() {
 
     const frame = (time: number) => {
       const live = vcg.current;
-      const t = live.template;
+      const t = pick(live);
       const set = settings.current;
       heart.group.visible = set.showHeart;
 
@@ -282,7 +291,7 @@ export function VectorPage() {
     const stage = createStage(el, frame, DISTANCE);
     stage.scene.add(root);
     stage.camera.position.set(-3.2, 2.0, 5.2).setLength(DISTANCE);
-    build(vcg.current.template, settings.current.magnify);
+    loops.current.build(pick(vcg.current), settings.current.magnify);
     return () => {
       loops.current = null;
       heart.dispose();
@@ -292,10 +301,13 @@ export function VectorPage() {
 
   // A new average beat, or P magnified or not: build the loops again
   useEffect(() => {
-    loops.current?.build(vcg.current.template, magnify);
-  }, [version, magnify, vcg]);
+    loops.current?.build(vcg.current.groups[group] ?? vcg.current.template, magnify);
+  }, [version, magnify, vcg, group, pApart]);
 
-  const t = vcg.current.template;
+  const groups = vcg.current.groups;
+  const pacedIdx = pacedGroup(groups, pacing);
+  const t = groups[group] ?? vcg.current.template;
+  const showingPaced = group === pacedIdx || (pacedIdx >= 0 && groups.length === 1);
 
   // Pause where it is: in live mode, at the same moment of the average beat
   const togglePause = () => {
@@ -329,6 +341,15 @@ export function VectorPage() {
     <>
       <StatusBar stream={stream} status={status}>
         <PlayToggle mode={mode} slower={SLOW} onChange={(m) => { setMode(m); setPaused(false); }} />
+        {groups.length > 1 && (
+          <div className="segmented" role="group" aria-label="Which beats">
+            {groups.map((g, k) => (
+              <button key={k} type="button" aria-pressed={group === k} onClick={() => setGroup(k)}>
+                {pacedIdx < 0 ? (k === 0 ? "Usual beats" : "Other beats") : k === pacedIdx ? "Paced beats" : "Own beats"} ({g.beats})
+              </button>
+            ))}
+          </div>
+        )}
       </StatusBar>
       <div className="vcg">
         <div className="vcg-main">
@@ -394,7 +415,14 @@ export function VectorPage() {
             <input type="checkbox" checked={showHeart} onChange={(e) => setShowHeart(e.target.checked)} />
             Show a heart in 3D, for orientation
           </label>
-          <Measures t={t} />
+          {showingPaced && pApart && (
+            <p className="paced-note">
+              No P loop here: {pacing?.av === "af" ? "the atria fibrillate, there are no P waves to average" :
+                "the atria beat on their own, so their P waves fall at a different moment of every paced beat"}
+              {pacing?.atrial_rate ? ` (atrial rate ${pacing.atrial_rate.toFixed(0)}/min, from the P waves found on the Monitor tab)` : ""}.
+            </p>
+          )}
+          <Measures t={t} paced={showingPaced} />
           <p className="muted heart3d-small">
             {mode === "live"
               ? "Live: the arrow is your signal now, the loops the average of the last beats."
@@ -409,7 +437,7 @@ export function VectorPage() {
 }
 
 /** Where the waves point, from the average beat, with what each number means. */
-function Measures({ t }: { t: Template | null }) {
+function Measures({ t, paced = false }: { t: Template | null; paced?: boolean }) {
   if (!t) return <p className="muted">The measures appear after the first beats.</p>;
   const qrsAxis = frontalAxis(t.qrsMean);
   const tAxis = frontalAxis(t.tMean);
@@ -420,15 +448,16 @@ function Measures({ t }: { t: Template | null }) {
       <dd>{Math.round(60 / t.rr)} /min <span className="muted">· {t.beats} beats averaged</span></dd>
       <dt>QRS axis</dt>
       <dd>
-        {qrsAxis.toFixed(0)}° <span className="muted">· {axisWords(qrsAxis)}</span>
+        {qrsAxis.toFixed(0)}° <span className="muted">· {paced ? "paced beats: shown, not rated" : axisWords(qrsAxis)}</span>
         <small>Main direction of the ventricles' activation, in the front view. 0° points left, 90° to the feet.</small>
       </dd>
       <dt>T axis</dt>
       <dd>{tAxis.toFixed(0)}°<small>Main direction of their recovery.</small></dd>
       <dt>QRS–T angle</dt>
       <dd>
-        {qrsT.toFixed(0)}° <span className="muted">· {qrsT < 60 ? "narrow" : qrsT < 100 ? "borderline" : "wide"}</span>
-        <small>How far recovery and activation point apart, in 3D. Usually under about 60–100°.</small>
+        {qrsT.toFixed(0)}° {!paced && <span className="muted">· {qrsT < 60 ? "narrow" : qrsT < 100 ? "borderline" : "wide"}</span>}
+        <small>{paced ? "How far recovery and activation point apart, in 3D. Paced beats turn the T wave by themselves: no usual range applies."
+          : "How far recovery and activation point apart, in 3D. Usually under about 60–100°."}</small>
       </dd>
       <dt>Largest vector</dt>
       <dd>

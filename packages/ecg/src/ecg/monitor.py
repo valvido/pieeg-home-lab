@@ -10,15 +10,22 @@ Beats are found in all leads together: the spatial magnitude of the eight indepe
 leads (I, II, V1 to V6) runs through the same detector as the single channel ECG
 (beats.py). A sticker that comes loose is left out of the magnitude.
 
-Every beat is then labelled by comparing its QRS in all leads with the usual one:
+Every beat is then labelled by comparing its QRS in all leads with the usual shapes. Up to
+two shapes are learned (shape groups): the first one, and a second one that keeps coming
+back, e.g. the paced beats and the person's own. Which group is which comes from the
+pacing context (pacing.py): without a pacemaker the first group is the person's own and
+the second one a recurring extra beat.
 
-    N  normal: the usual shape, on time
+    N  normal: the person's own usual shape, on time
     S  early, the usual shape: the pattern of a premature atrial beat
     V  a different shape and wide or early: the pattern of a premature ventricular beat
     X  a different shape, neither early nor wide: most often noise or movement
+    P  paced: the shape the pacemaker makes
+    F  fusion: the person's own beat and the paced one meet, a shape between the two
     U  not classified (its signal was lost in a gap)
 
-Only distances between two N beats count for HRV, as in a Holter report.
+Only distances between two N beats count for HRV, as in a Holter report: paced beats come
+at the device's interval and say nothing about the nervous system.
 """
 
 import re
@@ -28,7 +35,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from biosignal import Bandpass, Chain, Chunk, Notch
-from ecg import findings, morphology, respiration
+from ecg import findings, morphology, pacing, respiration
 from ecg import state as stress
 from ecg.beats import BeatDetector
 from ecg.config import EcgConfig
@@ -46,12 +53,48 @@ BASELINE_S = 180.0      # the provisional baseline: the first calm 3 minutes
 TREND_EVERY_S, TREND_POINTS = 10.0, 90   # 15 minutes of trend
 CHECK_S = 2.0
 FLAT_UV, WILD_UV = 1.0, 2000.0  # RMS of a channel outside this: not usable
-QRS_WIN = (-0.08, 0.12)         # s around the R peak compared between beats
-BASE_WIN = (-0.12, -0.08)       # s, the level before the QRS
+QRS_WIN = (-0.10, 0.16)         # s around the R peak compared between beats (wide enough for a paced QRS)
+BASE_WIN = (-0.14, -0.10)       # s, the level before the QRS
+SHIFT_S = 0.14                  # s a beat may be moved to line up with a shape group: on a wide QRS the
+                                # peak of the magnitude can jump from one lobe to the other
 EARLY = 0.80                    # a beat earlier than this share of the usual distance is early
 SHAPE_CORR = 0.90
 TEMPLATE_BEATS = 20
 INDEP = morphology.INDEPENDENT
+GROUP_SEED = 4                  # this many beats of one new shape make a second shape group
+PACING_EVERY_S = 5.0            # s between two looks at the pacing evidence
+FLOOR_S = 300.0                 # s of beat distances behind the rate floor
+SPIKE_UV, SPIKE_CHANNELS = 200.0, 6
+PAUSE_MARGIN = 1.10             # a beat distance this much over the lower rate interval is too long
+NOT_ODD = ("N", "P", "F")       # beats that do not count as extra beats for the stress score
+
+
+class ShapeGroup:
+    """One learned QRS shape: the last TEMPLATE_BEATS beats of it in all leads."""
+
+    def __init__(self, gid: int):
+        self.id = gid
+        self.templates: deque = deque(maxlen=TEMPLATE_BEATS)
+        self.widths: deque = deque(maxlen=TEMPLATE_BEATS)
+        self.amps: deque = deque(maxlen=TEMPLATE_BEATS)
+
+    def ready(self, k: int = 5) -> bool:
+        return len(self.templates) >= k
+
+    def add(self, qrs, width, amp):
+        self.templates.append(qrs)
+        self.amps.append(amp)
+        if width is not None:
+            self.widths.append(width)
+
+    def template(self):
+        return np.median(np.array(self.templates), axis=0)
+
+    def width(self):
+        return float(np.median(self.widths)) if self.widths else None
+
+    def amp(self):
+        return float(np.median(self.amps))
 
 
 @dataclass
@@ -64,10 +107,18 @@ class Beat:
     axis: float = np.nan        # degrees, frontal QRS direction
     width_ms: float | None = None
     corr: float | None = None
+    group: int | None = None    # the shape group it matched
+    rr: float | None = None     # s since the beat before, if nothing was lost
+    early: bool = False
+    wide: bool = False
+    amp_ok: bool = True
+    spike: bool = False         # a pacing pulse just before it
+    corrs: dict | None = None   # similarity with each shape group
 
 
 class Monitor:
-    def __init__(self, cfg: EcgConfig | None = None, fs: float = 250.0, baseline: dict | None = None):
+    def __init__(self, cfg: EcgConfig | None = None, fs: float = 250.0, baseline: dict | None = None,
+                 profile: dict | None = None):
         self.cfg, self.fs = cfg or EcgConfig(), fs
         steps = [Bandpass(*self.cfg.bandpass, fs=fs, order=self.cfg.bandpass_order)]
         if self.cfg.notch:
@@ -84,9 +135,14 @@ class Monitor:
         self.trend: deque = deque(maxlen=TREND_POINTS)
         self.now = 0.0
         self._breaths: deque = deque()  # (t, rate, clarity)
-        self._templates: deque = deque(maxlen=TEMPLATE_BEATS)
-        self._widths: deque = deque(maxlen=TEMPLATE_BEATS)
-        self._amps: deque = deque(maxlen=TEMPLATE_BEATS)
+        self.groups = [ShapeGroup(0), ShapeGroup(1)]
+        self.roles = {0: "own", 1: "other"}
+        self._candidates: deque = deque(maxlen=12)   # beats of no group: a second group may form
+        self.profile = profile          # what the person said about their pacemaker (pacing.py)
+        self.detection = pacing.detect({})
+        self.pacing = pacing.context(self.detection, profile)
+        self._pacing_t = None
+        self._group_measure: dict = {}  # shape group -> measure() of its average beat
         self._nn_rr: deque = deque(maxlen=8)
         self._rhythm: dict = {}
         self._last_n = None
@@ -162,6 +218,9 @@ class Monitor:
         self._classify()
         while self.beats and now - self.beats[0].t > REMEMBER_S:
             self.beats.popleft()
+        if self._pacing_t is None or now - self._pacing_t >= PACING_EVERY_S:
+            self._pacing_t = now
+            self._update_pacing(now)
         self._series = self._intervals()
         out = {"signal": "waiting", "beats_total": int(sum(self.counts_total.values())),
                "channels_ok": self.channel_ok, "stickers": STICKERS,
@@ -176,6 +235,8 @@ class Monitor:
             out["window_s"] = round(float(min(WINDOW_S, now - end[minute][0])), 1)
         td = time_domain(rr[minute], normal[minute]) if minute.sum() >= 10 else None
         out["hr_minute"] = round(td["mean_hr"], 1) if td else None
+        if self.pacing["paced"] and minute.sum() >= 10:   # paced beats are not NN: every beat counts
+            out["hr_minute"] = self.hr(now - WINDOW_S, now)
 
         out["rhythm"] = self._rhythm = self._rhythm_now(now, out)
         out["breathing"] = self._breathing_now(now)
@@ -183,12 +244,14 @@ class Monitor:
         out["hrv"] = self._hrv_now(now, td)
 
         recent = [b for b in self.beats if b.t > now - WINDOW_S and b.kind not in (None, "U")]
-        odd = sum(b.kind != "N" for b in recent) / len(recent) if recent else 0.0
+        odd = sum(b.kind not in NOT_ODD for b in recent) / len(recent) if recent else 0.0
         now_stats = {"hr": out["hr_minute"], "rmssd_ms": td["rmssd_ms"] if td else None,
                      "n_normal": td["n"] if td else 0}
         if self.baseline is None and self.protocol is None:
             self._try_provisional_baseline(now)
-        out["state"] = stress.score(now_stats, self.baseline, out["breathing"]["rate"], odd)
+        out["state"] = stress.score(now_stats, self.baseline, out["breathing"]["rate"], odd,
+                                    paced=self.pacing["paced"], paced_share=out["rhythm"]["paced_share"])
+        out["pacing"] = self.pacing_summary()
 
         self._run_protocol(now)
         out["protocol"] = self.protocol.state(now) if self.protocol else None
@@ -218,8 +281,9 @@ class Monitor:
                     b.kind = "U"
             return
         first, last = int(self._n[0]), int(self._n[-1])
-        a0 = round(BASE_WIN[0] * self.fs)
-        b1 = round(QRS_WIN[1] * self.fs)
+        shift_max = round(SHIFT_S * self.fs)
+        a0 = round(BASE_WIN[0] * self.fs) - shift_max
+        b1 = round(QRS_WIN[1] * self.fs) + shift_max
         base_len = round((BASE_WIN[1] - BASE_WIN[0]) * self.fs)
         qrs_from = round((QRS_WIN[0] - BASE_WIN[0]) * self.fs)
         use = [i for i, ok in enumerate(self._lead_ok()) if ok] or list(range(len(INDEP)))
@@ -237,8 +301,12 @@ class Monitor:
                 prev = beat
                 continue
             i = c - first
-            seg = self._clean[i + a0:i + b1] @ MATRIX.T
-            y = seg - seg[:base_len].mean(axis=0)
+
+            def window(shift=0):
+                seg = self._clean[i + a0 + shift_max + shift:i + b1 - shift_max + shift] @ MATRIX.T
+                return seg - seg[:base_len].mean(axis=0)
+
+            y = window()
             qrs = y[qrs_from:][:, list(INDEP)]          # (samples, 8 independent leads)
             centre = -round(QRS_WIN[0] * self.fs)
             mag = np.sqrt(np.sum(qrs[:, use] ** 2, axis=1))
@@ -246,44 +314,164 @@ class Monitor:
             beat.amp = float(mag[near].max())
             area = y[qrs_from + centre - round(0.05 * self.fs):qrs_from + centre + round(0.07 * self.fs)].sum(axis=0)
             beat.axis = float(np.degrees(np.arctan2(area[5], area[0])))
-            beat.width_ms = self._width(qrs[:, use], centre)
+            def width_at(shift=0):
+                j = i + shift
+                lo = max(0, j - round(0.2 * self.fs))
+                seg = self._clean[lo:j + round(0.25 * self.fs)] @ MATRIX.T
+                return self._width(seg[:, list(INDEP)][:, use], j - lo)
 
-            rr = None if prev is None or beat.run_start else beat.t - prev.t
-            usual = float(np.median(self._nn_rr)) if len(self._nn_rr) >= 3 else None
-            early = rr is not None and usual is not None and rr < EARLY * usual
-            if len(self._templates) >= 5:
-                template = np.median(np.array(self._templates), axis=0)
-                beat.corr = self._similarity(qrs[:, use], template[:, use])
-                t_width = float(np.median(self._widths)) if self._widths else beat.width_ms
-                t_amp = float(np.median(self._amps))
-                wide = beat.width_ms is not None and t_width is not None and (
-                    beat.width_ms >= max(120.0, t_width + 40.0))
-                same = beat.corr >= SHAPE_CORR and not (
-                    beat.width_ms is not None and t_width is not None and beat.width_ms > t_width + 30.0)
-                if not 0.25 * t_amp < beat.amp < 4.0 * t_amp:
-                    kind = "X"
-                elif same:
-                    kind = "S" if early else "N"
-                elif wide or (early and beat.corr < 0.8):
-                    kind = "V"
+            beat.width_ms = width_at()
+            beat.spike = self._spike(i)
+
+            first_group = self.groups[0]
+            moved = 0
+            if not first_group.ready():
+                # learning the usual shape; a P wave caught as a beat must not become it
+                if first_group.ready(1) and beat.amp > 3 * first_group.amp():
+                    for b in self.beats:
+                        if b.group == 0 and b.kind not in (None, "U"):
+                            self._relabel(b, group=None)
+                    self.groups[0] = first_group = ShapeGroup(0)
+                if first_group.ready(1) and beat.amp < first_group.amp() / 3:
+                    beat.amp_ok = False
                 else:
-                    kind = "X"
+                    beat.group = 0
+                    first_group.add(qrs, beat.width_ms, beat.amp)
             else:
-                kind = "N"                              # learning the usual shape
-            beat.kind = kind
-            self.counts_total[kind] += 1
-            if kind == "N":
-                self._templates.append(qrs)
-                self._amps.append(beat.amp)
-                if beat.width_ms is not None:
-                    self._widths.append(beat.width_ms)
-                if rr is not None and prev is not None and prev.kind == "N":
-                    self._nn_rr.append(rr)
+                beat.corrs, best = {}, None
+                for g in self.groups:
+                    if not g.ready(3):
+                        continue
+                    template = g.template()[:, use]
+                    corr, k = self._similarity(qrs[:, use], template), 0
+                    if corr < SHAPE_CORR:   # the R peak may sit on another lobe of the same QRS
+                        for s in range(-shift_max, shift_max + 1, 2):
+                            c2 = self._similarity(window(s)[qrs_from:][:, list(INDEP)][:, use], template)
+                            if c2 > corr:
+                                corr, k = c2, s
+                        for s in (k - 1, k + 1):
+                            if abs(s) <= shift_max:
+                                c2 = self._similarity(window(s)[qrs_from:][:, list(INDEP)][:, use], template)
+                                if c2 > corr:
+                                    corr, k = c2, s
+                    beat.corrs[g.id] = corr
+                    t_width, t_amp = g.width(), g.amp()
+                    amp = beat.amp if not k else float(np.sqrt(np.sum(
+                        window(k)[qrs_from:][:, list(INDEP)][:, use] ** 2, axis=1))[near].max())
+                    width = beat.width_ms if not k else width_at(k)
+                    same = corr >= SHAPE_CORR and not (
+                        width is not None and t_width is not None and width > t_width + 30.0)
+                    amp_ok = 0.25 * t_amp < amp < 4.0 * t_amp
+                    if g.id == 0:
+                        beat.corr, beat.amp_ok = corr, amp_ok
+                        beat.wide = beat.width_ms is not None and t_width is not None and (
+                            beat.width_ms >= max(120.0, t_width + 40.0))
+                    if same and amp_ok and (best is None or corr > best[1]):
+                        best = (g, corr, k)
+                if best is not None:
+                    beat.group = best[0].id
+                    moved = best[2]
+                    if moved:   # the same moment of the beat as in its group: distances stay true
+                        beat.n += moved
+                        beat.t = beat.n / self.fs
+                        qrs = window(moved)[qrs_from:][:, list(INDEP)]
+                        beat.amp = float(np.sqrt(np.sum(qrs[:, use] ** 2, axis=1))[near].max())
+                        beat.width_ms = width_at(moved)
+                        beat.amp_ok = True
+                else:
+                    self._candidate(beat, qrs[:, use], qrs)
+            beat.rr = None if prev is None or beat.run_start else beat.t - prev.t
+            usual = float(np.median(self._nn_rr)) if len(self._nn_rr) >= 3 else None
+            beat.early = beat.rr is not None and usual is not None and beat.rr < EARLY * usual
+            if best_group := (self.groups[beat.group] if beat.group is not None and first_group.ready()
+                              and beat.corrs is not None else None):
+                if not beat.early:
+                    best_group.add(qrs, beat.width_ms, beat.amp)
+            beat.kind = self._kind_of(beat)
+            self.counts_total[beat.kind] += 1
+            if beat.rr is not None and prev is not None and beat.group is not None and prev.group == beat.group \
+                    and not beat.early and beat.kind != "X":
+                self._nn_rr.append(beat.rr)
             prev = beat
+
+    def _candidate(self, beat, shape, qrs):
+        """A beat of no shape group. Once GROUP_SEED beats of one new shape came, they make
+        the second group."""
+        second = self.groups[1]
+        if second.ready(1):
+            return
+        self._candidates.append((beat, shape, qrs))
+        alike = [c for c in self._candidates if self._similarity(c[1], shape) >= SHAPE_CORR]
+        if len(alike) < GROUP_SEED:
+            return
+        for b, _, q in alike:
+            second.add(q, b.width_ms, b.amp)
+            if b is not beat:
+                self._relabel(b, group=1)
+            else:
+                b.group = 1
+        self._candidates.clear()
+
+    def _kind_of(self, beat) -> str:
+        role = self.roles.get(beat.group) if beat.group is not None else None
+        if beat.group == 0 and not self.groups[0].ready() and role == "own":
+            return "N"
+        if beat.group is None and not self.groups[0].ready():
+            return "X"
+        paced = next((g for g, r in self.roles.items() if r == "paced"), None)
+        if role == "own":
+            if paced is not None and self._fusion_like(beat, paced, strict=True):
+                return "F"
+            return "S" if beat.early else "N"
+        if role == "paced":
+            return "P"
+        if not beat.amp_ok:
+            return "X"
+        if role is None and paced is not None and not beat.early and self._fusion_like(beat, paced):
+            return "F"
+        if beat.wide or (beat.early and (beat.corr or 0) < 0.8):
+            return "V"
+        return "X"
+
+    def _fusion_like(self, beat, paced: int, strict: bool = False) -> bool:
+        """Between the paced shape and the own one, and when the device would pace. strict:
+        the beat matched the own shape, so it must come exactly at the pacing interval."""
+        c = (beat.corrs or {}).get(paced)
+        if c is None or c < (0.75 if strict else 0.45):
+            return False
+        lri = self.pacing.get("lower_rate_interval_s")
+        if lri and beat.rr is not None and self.pacing.get("kind") != "tracking":
+            return abs(beat.rr - lri) <= (0.02 if strict else 0.10) * lri   # the peak of a fusion beat may sit elsewhere
+        return not strict
+
+    def _relabel(self, beat, group="keep"):
+        if group != "keep":
+            beat.group = group
+        if beat.kind in (None, "U"):
+            return
+        new = self._kind_of(beat)
+        if new != beat.kind:
+            self.counts_total[beat.kind] -= 1
+            self.counts_total[new] += 1
+            beat.kind = new
+
+    def _spike(self, i) -> bool:
+        """A one-sample jump in most channels in the 100 ms before the R peak at buffer index i."""
+        lo, hi = i - round(0.10 * self.fs), i - 1
+        if lo < 1 or hi + 1 >= len(self._raw):
+            return False
+        x = self._raw[lo - 1:hi + 2]
+        d2 = np.abs(x[1:-1] - (x[:-2] + x[2:]) / 2)
+        quiet = self._raw[max(0, i - round(0.5 * self.fs)):lo]
+        if len(quiet) < 5:
+            return False
+        q2 = np.abs(quiet[1:-1] - (quiet[:-2] + quiet[2:]) / 2)
+        floor = np.maximum(SPIKE_UV, 10 * np.median(q2, axis=0))
+        return bool(np.any(np.sum(d2 > floor, axis=1) >= SPIKE_CHANNELS))
 
     def _width(self, qrs, centre):
         v = np.sqrt(np.sum(np.diff(qrs, axis=0) ** 2, axis=1))
-        lo, hi = max(0, centre - round(0.04 * self.fs)), centre + round(0.04 * self.fs)
+        lo, hi = max(0, centre - round(0.08 * self.fs)), centre + round(0.04 * self.fs)
         if hi <= lo or v[lo:hi].max() <= 0:
             return None
         vmax = float(v[lo:hi].max())
@@ -374,9 +562,9 @@ class Monitor:
         end, rr, normal, plausible, joined = self._series
         recent = [b for b in self.beats if b.t > now - WINDOW_S and b.kind is not None]
         counts = Counter(b.kind for b in recent if b.kind != "U")
-        sequence = "".join(b.kind for b in recent if b.kind in "NSVX")
+        sequence = "".join(b.kind for b in recent if b.kind in "NSVXPF")
         pattern = ("run" if "VVV" in sequence else "couplet" if "VV" in sequence
-                   else "bigeminy" if "VNVNVN" in sequence or "NVNVNV" in sequence else None)
+                   else "bigeminy" if re.search(r"(V[NSPF]){3}|([NSPF]V){3}", sequence) else None)
         minute = end > now - WINDOW_S
         steps = rr[minute & plausible]
         irregularity = None
@@ -384,16 +572,22 @@ class Monitor:
             irregularity = round(float(np.sqrt(np.mean(np.diff(steps) ** 2)) / steps.mean()), 3)
         long_rr = rr[minute & joined]
         pauses = int(np.sum(long_rr >= self.cfg.pause_s))
-        return {"hr": out["hr_minute"] or out["hr"], "counts": {k: int(counts.get(k, 0)) for k in "NSVX"},
-                "counts_total": {k: int(self.counts_total.get(k, 0)) for k in "NSVXU"},
+        classified = sum(counts.get(k, 0) for k in "NSVPF")
+        lri = self.pacing.get("lower_rate_interval_s")
+        too_long = long_rr[long_rr > PAUSE_MARGIN * lri] if lri else np.empty(0)
+        return {"hr": out["hr_minute"] or out["hr"], "counts": {k: int(counts.get(k, 0)) for k in "NSVXPF"},
+                "counts_total": {k: int(self.counts_total.get(k, 0)) for k in "NSVXPFU"},
                 "pattern": pattern, "irregularity": irregularity, "pauses": pauses,
                 "longest_rr_s": round(float(long_rr.max()), 2) if len(long_rr) else None,
+                "paced_share": round((counts.get("P", 0) + counts.get("F", 0)) / classified, 3) if classified else None,
+                "over_lower_rate": int(len(too_long)),
+                "longest_over_lower_rate_s": round(float(too_long.max()), 2) if len(too_long) else None,
                 "window_s": out["window_s"]}
 
     def _breathing_now(self, now):
         b = [x for x in self.beats if x.t > now - respiration.WINDOW_S and x.kind not in (None, "U")]
         out = {"rate": None, "clarity": None, "by_method": {}, "wave": [], "wave_hz": respiration.GRID_HZ,
-               "source": None, "rsa_bpm": None, "resonance": None, "peak_per_min": None}
+               "source": None, "rsa_bpm": None, "resonance": None, "peak_per_min": None, "paced_note": None}
         if len(b) >= respiration.MIN_BEATS:
             t = np.array([x.t for x in b])
             normal = np.array([x.kind == "N" for x in b])
@@ -405,8 +599,19 @@ class Monitor:
             if np.isfinite(axis).any():   # unwrap around the usual direction, so -179° and +179° are close
                 mid = np.nanmedian(axis)
                 axis = (axis - mid + 180) % 360 - 180
-            out.update(respiration.breathing(t, {"rsa": rr, "amplitude": amp, "axis": axis}, now))
-            out.update(respiration.resonance(t, rr, now))
+            if self.pacing["paced"]:
+                # the paced rate does not follow the breath: only the size and direction of the QRS do
+                amp = np.array([x.amp for x in b])
+                axis = np.array([x.axis for x in b])
+                if np.isfinite(axis).any():
+                    axis = (axis - np.nanmedian(axis) + 180) % 360 - 180
+                out.update(respiration.breathing(t, {"amplitude": amp, "axis": axis}, now))
+                out["paced_note"] = ("The pacemaker sets the heart rate, so it does not follow the breath: "
+                                     "breathing is read from the size and direction of the QRS only, and "
+                                     "resonance is left out.")
+            else:
+                out.update(respiration.breathing(t, {"rsa": rr, "amplitude": amp, "axis": axis}, now))
+                out.update(respiration.resonance(t, rr, now))
             if out["rate"] is not None:
                 self._breaths.append((now, out["rate"], out["clarity"]))
         while self._breaths and now - self._breaths[0][0] > REMEMBER_S:
@@ -435,6 +640,16 @@ class Monitor:
         # the Poincaré plot: each normal beat distance against the next
         pair = normal[:-1] & normal[1:] & (end[1:] > now - FREQ_S)
         out["poincare"] = np.round(np.c_[rr[:-1][pair], rr[1:][pair]] * 1000).astype(int).tolist()
+        out["note"] = None
+        if self.pacing["paced"]:
+            if (out["n"] or 0) < 20:
+                for key in ("mean_nn_ms", "sdnn_ms", "rmssd_ms", "pnn50", "sd1_ms", "sd2_ms", "lf_ms2", "hf_ms2", "lf_hf"):
+                    out[key] = None
+                out["spectrum"], out["poincare"] = None, []
+                out["note"] = ("Not meaningful while the pacemaker sets the rhythm: paced beats come at the device's "
+                               "interval, so their variation says nothing about the nervous system.")
+            else:
+                out["note"] = "From your own beats only: paced and fusion beats are left out."
         return out
 
     def _tachogram(self, now, seconds=120.0):
@@ -448,9 +663,133 @@ class Monitor:
     def _try_provisional_baseline(self, now):
         if not self.beats or now - self.beats[0].t < BASELINE_S:
             return
+        recent = [b for b in self.beats if b.t > now - BASELINE_S and b.kind not in (None, "U")]
+        if recent and sum(b.kind in ("P", "F") for b in recent) > 0.1 * len(recent):
+            return   # never a baseline from paced stretches
         b = self.baseline_from(now - BASELINE_S, now)
         if b and self._rhythm.get("counts", {}).get("V", 0) < 3:
             self.baseline = {**b, "source": "provisional"}
+
+    # ---- the pacemaker ------------------------------------------------------------
+
+    def set_profile(self, profile: dict | None):
+        """What the person said about their pacemaker (or None). Applies at once."""
+        self.profile = profile
+        self._apply_pacing()
+
+    def _update_pacing(self, now):
+        if now - getattr(self, "_shape_t", -1e9) >= 15.0:   # the shape of each group, for the pacing site
+            self._shape_t = now
+            self.report()
+        self.detection = pacing.detect(self._pacing_features(now))
+        self._apply_pacing()
+
+    def _apply_pacing(self):
+        self.pacing = pacing.context(self.detection, self.profile)
+        roles = {0: "own", 1: "other"}
+        g = self.detection.get("paced_group")
+        if self.pacing["paced"] and g is not None:
+            roles = {g: "paced", 1 - g: "own"}
+        if roles != self.roles:
+            self.roles = roles
+            for b in self.beats:
+                if b.group is not None or b.kind in ("F", "V", "X"):
+                    self._relabel(b)
+
+    def _pacing_features(self, now) -> dict:
+        """The evidence of the last minutes, for pacing.detect()."""
+        recent = [b for b in self.beats if b.t > now - FLOOR_S and b.kind not in (None, "U")]
+        rr, rr_of, a = [], {}, None
+        for b in recent:   # unclear beats (often a P wave caught as a beat) are stepped over
+            if b.run_start:
+                a = None
+            if b.kind == "X" and not b.amp_ok:
+                continue          # small: most often a P wave caught as a beat
+            if b.kind == "X" and b.group is None:
+                a = None          # unclear: the distances around it are unknown
+                continue
+            if a is not None and 0.3 <= b.t - a.t <= 2.5:
+                rr.append(b.t - a.t)
+                rr_of[id(b)] = b.t - a.t
+            a = b
+        floor = pacing.rate_floor(rr)
+        out = {"beats": len(recent), "floor": floor, "groups": [],
+               "ventricular_rate": round(60.0 / float(np.median(rr)), 1) if rr else None}
+        tol = max(pacing.FLOOR_TOL, pacing.FLOOR_TOL * floor["rr_s"]) if floor else None
+        for g in self.groups:
+            mine = [b for b in recent if b.group == g.id]
+            if len(mine) < 3:
+                continue
+            gaps = [rr_of[id(b)] for b in mine if id(b) in rr_of]
+            at = float(np.mean([abs(x - floor["rr_s"]) <= tol for x in gaps])) if floor and gaps else 0.0
+            out["groups"].append({"id": g.id, "n": len(mine), "width_ms": g.width(), "at_floor": round(at, 3),
+                                  "amp": round(g.amp(), 1)})
+        last = [b for b in recent if b.t > now - WINDOW_S]
+        spiked = [b for b in last if b.spike]
+        out["spike_share"] = len(spiked) / len(last) if last else 0.0
+        if spiked and out["spike_share"] >= 0.5:
+            out["spike_group"] = Counter(b.group for b in spiked).most_common(1)[0][0]
+        out["shape"] = dict(self._group_measure)
+        out.update(self._p_analysis())
+        if out["af_share"] is not None:   # smoothed: one 30 s look is not enough to tell
+            prev = getattr(self, "_af_share", None)
+            self._af_share = out["af_share"] if prev is None else 0.7 * prev + 0.3 * out["af_share"]
+            out["af_share"] = round(self._af_share, 3)
+        # rate response: the floor beats running evenly faster than the floor for 30 s or more
+        if floor and floor["even"] and out["groups"]:
+            g = max(out["groups"], key=lambda x: x["at_floor"])["id"]
+            run_from, prev = None, None
+            for b in self.beats:
+                x = rr_of.get(id(b))
+                fast = (b.group == g and x is not None and x < 0.95 * floor["rr_s"]
+                        and (prev is None or abs(x - prev) <= 0.02 * x))
+                if fast:
+                    run_from = b.t if run_from is None else run_from
+                    if b.t - run_from >= 30:
+                        out["rate_response"] = True
+                        break
+                else:
+                    run_from = None
+                prev = x
+        return out
+
+    def _p_analysis(self) -> dict:
+        """The P waves in the buffer with every beat's QRS-T taken away."""
+        if len(self._clean) < 10 * self.fs:
+            return {"av": None, "af_share": None}
+        first = int(self._n[0])
+        leads = self._clean @ MATRIX.T
+        r, groups, blank = [], [], []
+        for b in self.beats:
+            if b.kind in (None, "U") or not first <= b.n < first + len(leads):
+                continue
+            if b.kind == "X" and not b.amp_ok:
+                continue          # a small "beat" is most often a P wave: it stays in the residual
+            if b.kind in ("X", "V", "F") or b.group is None:
+                blank.append(b.n - first)
+            else:
+                r.append(b.n - first)
+                groups.append(b.group)
+        if len(r) < 6:
+            return {"av": None, "af_share": None}
+        resid = pacing.residual(leads, self.fs, r, groups, blank)
+        p = pacing.p_waves(resid, self.fs)
+        av = pacing.av_relation(p / self.fs, np.array(r) / self.fs, len(leads) / self.fs)
+        return {"av": av, "af_share": round(pacing.af_share(resid, self.fs, r, p), 3)}
+
+    def pacing_summary(self) -> dict:
+        """The pacing context for the summary and /status, with the beat counts of the last minute."""
+        recent = [b for b in self.beats if b.t > self.now - WINDOW_S and b.kind not in (None, "U", "X")]
+        n = Counter(b.kind for b in recent)
+        total = sum(n.values())
+        return {**{k: v for k, v in self.pacing.items() if k != "detected"},
+                "detected": {k: v for k, v in self.detection.items()},
+                "paced_share": round((n["P"] + n["F"]) / total, 3) if total else None,
+                "own_beats": int(n["N"] + n["S"]), "fusion_beats": int(n["F"]), "paced_beats": int(n["P"])}
+
+    def paced_share(self, t0: float, t1: float) -> float | None:
+        beats = [b for b in self.beats if t0 < b.t <= t1 and b.kind not in (None, "U", "X")]
+        return sum(b.kind in ("P", "F") for b in beats) / len(beats) if beats else None
 
     # ---- guided tests -----------------------------------------------------
 
@@ -472,7 +811,7 @@ class Monitor:
         result["duration_s"] = p.total
         self.results[p.kind] = result
         self.finished.append(result)
-        if p.kind == "resting" and result.get("ok"):
+        if p.kind == "resting" and result.get("ok") and result.get("rmssd_ms") is not None:
             self.baseline = {k: result[k] for k in ("hr", "rmssd_ms", "sdnn_ms", "ln_rmssd", "ln_rmssd_sd",
                                                      "hr_sd", "breathing", "beats", "share_normal")}
             self.baseline["source"] = "resting check"
@@ -482,41 +821,81 @@ class Monitor:
     # ---- every few seconds: the shape --------------------------------------------
 
     def report(self) -> dict:
-        """The average beat of the last MORPH_S in 12 leads, its measurements, and the findings."""
-        out = {"ok": False, "reason": None, "fs": self.fs, "t0_ms": morphology.SPAN[0] * 1000}
+        """The average beat of the last MORPH_S in 12 leads, its measurements, and the findings.
+
+        With a pacemaker there is one average per kind of beat (paced, own, fusion): `groups`
+        holds each, `primary` says which one `leads` and `measure` are (the most common)."""
+        out = {"ok": False, "reason": None, "fs": self.fs, "t0_ms": morphology.SPAN[0] * 1000,
+               "primary": None, "groups": {}, "pacing": self.pacing_summary()}
         need = int(8 * self.fs)
         if len(self._raw) < need:
             out["reason"] = "Collecting signal: the average beat needs about 10 seconds."
             return out
         raw = self._raw[-int(MORPH_S * self.fs):]
         n0 = int(self._n[-len(raw)])
-        r = [b.n - n0 for b in self.beats if b.kind == "N" and n0 <= b.n < n0 + len(raw)]
-        if len(r) < 5:
+        inside = [b for b in self.beats if n0 <= b.n < n0 + len(raw)]
+        by_kind = {"own": [b.n - n0 for b in inside if b.kind == "N"],
+                   "paced": [b.n - n0 for b in inside if b.kind == "P"],
+                   "fusion": [b.n - n0 for b in inside if b.kind == "F"]}
+        # the shape of each group, also before it is known to be paced (for the pacing site)
+        by_group = {g.id: [b.n - n0 for b in inside if b.group == g.id and not b.early] for g in self.groups}
+        if max(len(by_kind["own"]), len(by_kind["paced"])) < 5:
             out["reason"] = "Not enough regular beats yet for an average beat."
             return out
         x = morphology.zero_phase(raw, self.fs, (0.5, self.cfg.bandpass[1]), self.cfg.notch, self.cfg.notch_q)
-        avg = morphology.average_beat(twelve_leads(x), self.fs, np.array(r))
-        if avg is None:
-            out["reason"] = "Not enough regular beats yet for an average beat."
-            return out
-        beat, noise, used = avg
-        end, rr, normal, _, _ = self._series if hasattr(self, "_series") else self._intervals()
+        leads12 = twelve_leads(x)
+        end, rr, normal, plausible, _ = self._series if hasattr(self, "_series") else self._intervals()
         sel = normal & (end > self.now - MORPH_S)
-        rr_s = float(np.median(rr[sel])) if sel.sum() >= 3 else float(np.median(np.diff(r)) / self.fs)
-        centre = -round(morphology.SPAN[0] * self.fs)
-        qrs = beat[centre - round(0.06 * self.fs):centre + round(0.08 * self.fs)]
-        size = np.ptp(qrs, axis=0)
+        if sel.sum() >= 3:
+            rr_s = float(np.median(rr[sel]))
+        else:
+            sel = plausible & (end > self.now - MORPH_S)
+            rr_s = float(np.median(rr[sel])) if sel.sum() >= 3 else 1.0
         from_channels = lead_ok(self.channel_ok)
-        ok = [bool(from_channels[k] and noise[k] < max(40.0, 0.15 * size[k])) for k in range(12)]
-        m = morphology.measure(beat, self.fs, rr_s, noise, ok)
-        if m is None:
+
+        def average(positions, least=5):
+            if len(positions) < least:
+                return None
+            avg = morphology.average_beat(leads12, self.fs, np.array(positions))
+            if avg is None:
+                return None
+            beat, noise, used = avg
+            centre = -round(morphology.SPAN[0] * self.fs)
+            size = np.ptp(beat[centre - round(0.06 * self.fs):centre + round(0.08 * self.fs)], axis=0)
+            ok = [bool(from_channels[k] and noise[k] < max(40.0, 0.15 * size[k])) for k in range(12)]
+            m = morphology.measure(beat, self.fs, rr_s, noise, ok)
+            if m is None:
+                return None
+            return {"leads": {name: np.round(beat[:, k], 1).tolist() for k, name in enumerate(LEADS)},
+                    "lead_ok": dict(zip(LEADS, ok)), "measure": m, "beats_used": used}
+
+        for gid, positions in by_group.items():
+            g = average(positions)
+            if g is not None:
+                self._group_measure[gid] = g["measure"]
+        for kind, positions in by_kind.items():
+            g = average(positions, least=3 if kind == "fusion" else 5)
+            if g is not None:
+                out["groups"][kind] = g
+        if not out["groups"]:
             out["reason"] = "The QRS could not be found in the average beat."
             return out
-        lead_ok_named = dict(zip(LEADS, ok))
+        paced = self.pacing["paced"]
+        order = ("paced", "own") if paced and len(by_kind["paced"]) >= len(by_kind["own"]) else ("own", "paced")
+        primary = next(k for k in order + ("fusion",) if k in out["groups"])
+        main = out["groups"][primary]
+        m, lead_ok_named = main["measure"], main["lead_ok"]
+        own = out["groups"].get("own")
         found = (findings.signal_findings(lead_ok_named, self.channel_ok, STICKERS)
-                 + findings.rhythm_findings(self._rhythm, m, self.cfg)
-                 + findings.shape_findings(m, lead_ok_named))
-        out.update(ok=True, beats_used=used, window_s=round(len(raw) / self.fs, 1),
-                   leads={name: np.round(beat[:, k], 1).tolist() for k, name in enumerate(LEADS)},
-                   lead_ok=lead_ok_named, measure=m, findings=found)
+                 + findings.rhythm_findings(self._rhythm, own["measure"] if own else None, self.cfg, self.pacing))
+        p = out["groups"].get("paced")
+        found += findings.pacing_findings(self.pacing, self._rhythm, p["measure"] if p else None, out["pacing"])
+        if primary == "paced":
+            found += findings.shape_findings(m, lead_ok_named, paced=True, site=self.pacing.get("site"))
+            if own and own["beats_used"] >= 5:
+                found += findings.own_beat_findings(own["measure"], own["lead_ok"])
+        else:
+            found += findings.shape_findings(m, lead_ok_named)
+        out.update(ok=True, primary=primary, beats_used=main["beats_used"], window_s=round(len(raw) / self.fs, 1),
+                   leads=main["leads"], lead_ok=lead_ok_named, measure=m, findings=found)
         return out

@@ -138,6 +138,24 @@ plus a sidecar with the same name and `.json` (shortened):
 
 If the WiFi drops, the recording still ends at the planned time by the Pi's clock, so a 60 s block stays 60 s, with the gap documented.
 
+## With a pacemaker
+
+The monitor learns up to two QRS shapes in all leads (shape groups) instead of one. Which group is the paced one, and whether anything is paced at all, is decided in [`ecg/pacing.py`](../packages/ecg/src/ecg/pacing.py) from the evidence of the last minutes:
+
+| Evidence | How it is measured |
+|---|---|
+| Rate floor | The longest beat distance that keeps coming back (97th percentile, refined), the share of beats within 8 ms of it and how much they differ. Paced at the lower rate: most beats on it, spread under 0.6 %. A rhythm that follows the breath spreads smoothly. A floor below 40/min is the heart's own escape rhythm. |
+| P waves on their own | Each group's median QRS-T (−150 ms to before the next P wave can come, tapered at both ends, each beat's slow baseline removed) is subtracted from its beats. In the residual a P-shaped kernel minus a wide one finds the P waves. |
+| P to QRS | Fixed (interquartile range of P to R at most 25 ms): the device tracks the atria, the median is the AV delay. Atrial and ventricular rates more than 8 % apart, or P to R spread widely: independent. |
+| Atrial fibrillation | In the quiet stretch between T and the next QRS, away from any P wave found: the share of time with 4 to 9 Hz waves above 20 µV in V1 + II, smoothed over successive looks, and no regular P waves. |
+| Shape | QRS width, frontal axis and V1 of the paced group's average beat: ≥ 140 ms with the axis pointing up (more negative than −30°) and V1 negative is the tip of the right ventricle, 105 to 145 ms with V1 ending positive (qR) the left bundle area, below 115 ms the His bundle; wide with V1 positive and lead I negative both ventricles (low confidence). |
+| Rate response | The floor group running 5 % or more faster than the floor, evenly, for 30 s. |
+| Spikes | A one-sample jump in at least 6 of 8 raw channels in the 100 ms before the R peak. |
+
+A wide QRS on a magnitude detector has two lobes, and a P wave on top can move the R peak from one to the other: beats are lined up on their group by shifting up to 140 ms, and their time is corrected, so the beat distances stay true. The verdict is *likely* with at least three points and one about the beat itself (wide paced shape, independent atria, two shape groups, spikes, rate response, fibrillation under an even floor), *possible* with two. Only *likely* or a profile that says so changes how the pages read the ECG.
+
+The pacemaker profile (`recordings/ecg/pacemaker.json`, `GET`/`PUT`/`DELETE /pacemaker` of the hub) wins over detection: a lower rate, mode or lead position entered there replaces the detected one, and a difference between them is shown as a note. A recording's sidecar keeps the profile of its time, and the recording report counts beats at exactly the lower rate interval (±1.5 %) as paced, because one lead can't tell a paced beat by its shape.
+
 ## Electrode positions (10-20 system)
 
 <img src="https://raw.githubusercontent.com/pieeg-club/PiEEG-docs/main/public/images/hardware/2024/08/New-Bitmap-Image-264x300.jpg" alt="International 10-20 electrode positions" width="264">

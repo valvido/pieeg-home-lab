@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useStream, type StreamState } from "../../../lib/useStream";
-import { LiveVcg, type ChannelsMessage } from "./vcg";
+import type { Pacing } from "../monitor/types";
+import { LiveVcg, type ChannelsMessage, type Template } from "./vcg";
 
 /** GET /status of the hub, the fields the 3D pages show. */
 export type HubStatus = {
@@ -10,7 +11,19 @@ export type HubStatus = {
   error: string | null;
   server?: { simulated?: boolean; mock?: boolean } | null;
   ecg: { notch: number | null };
+  pacing?: Pacing | null;
 };
+
+/**
+ * Which of the live averages is the paced one: with a pacemaker the group with the wider QRS
+ * (the device's beats), else none. Returns its index in vcg.groups, or -1.
+ */
+export function pacedGroup(groups: Template[], pacing: Pacing | null | undefined): number {
+  if (!pacing?.paced || !groups.length) return -1;
+  if (groups.length === 1) return 0;
+  const width = (t: Template) => t.qrsOff - t.qrsOn;
+  return width(groups[0]) >= width(groups[1]) ? 0 : 1;
+}
 
 /**
  * The vector of the 8 channels, live from /stream/channels. The LiveVcg is changed in place

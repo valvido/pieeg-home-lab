@@ -3,14 +3,14 @@
 In a real EEG lab the researcher and the person being recorded are two different people. The researcher prepares the skin, places the electrodes, runs the session and the code. The participant sits still. This kit works exactly the same way.
 
 **When to use this page**
-- You can't or shouldn't wear the electrodes yourself, for example with a pacemaker or another implanted electronic device (see [safety](safety.md))
+- You can't or shouldn't wear the electrodes yourself, for example with an implant whose clinic hasn't cleared it (see [safety](safety.md))
 - You want a second dataset to compare with your own
 - You want to practise running a session like in a lab
 
 ## Before the session
 
 1. **Ask.** Explain what you'll do: three stickers, about 15 minutes, nothing is felt, stop any time.
-2. **Screen.** Ask the participant: pacemaker or other implanted electronic device? Skin problems where the stickers go? If yes to the first, no recording without a physician's approval ([PiEEG safety](https://docs.pieeg.com/hardware/devices/pieeg-8/safety/)).
+2. **Screen.** Ask the participant: pacemaker, ICD or other implanted electronic device? Skin problems where the stickers go? With a pacemaker or an ICD, go through [Pacemakers and ICDs](safety.md#pacemakers-and-icds) together. With another implant, no recording until its clinic has cleared it.
 3. **Pseudonym.** Give the participant a code like `sub-02` and use only that in file names and metadata. Never a real name. Keep the list of who is who somewhere else, or nowhere.
 4. **Consent.** If the data might ever leave your laptop, get written consent first, see [if you publish](#if-you-publish).
 5. **Prepare the rig.** Powerbank charged and unplugged from the wall, laptop charger unplugged, `uv run pieeg-self-test` passes. Run the self test before the session, never during a recording.
@@ -55,7 +55,7 @@ Recordings of other people that go anywhere public, a GitHub repository, a prepr
 
 A minimal consent text for home experiments, adapt it to what you actually plan:
 
-> I agree that [researcher] records my EEG with stick on electrodes on [date] for [purpose]. The data is stored under the code [sub-XX] without my name. It may be shared [where, with whom] and is kept until [date]. I can withdraw at any time without giving a reason, and then all my data is deleted. I don't have a pacemaker or other implanted electronic device.
+> I agree that [researcher] records my EEG with stick on electrodes on [date] for [purpose]. The data is stored under the code [sub-XX] without my name. It may be shared [where, with whom] and is kept until [date]. I can withdraw at any time without giving a reason, and then all my data is deleted. I have told the researcher about any pacemaker, ICD or other implanted electronic device.
 >
 > Name, date, signature
 

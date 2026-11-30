@@ -5,7 +5,7 @@ import { useStream } from "../../../lib/useStream";
 import { AxisDial, Gauge, KindLegend, LineChart, Poincare, Stat, Tachogram } from "./charts";
 import { TestsPanel } from "./TestsPanel";
 import { TwelveLead } from "./TwelveLead";
-import { LEADS, type Finding, type Lead, type MonitorMessage, type Report, type Summary } from "./types";
+import { LEADS, type BeatGroup, type Finding, type Lead, type MonitorMessage, type Pacing, type Report, type Summary } from "./types";
 
 type HubStatus = { pieeg: string; connected: boolean; last_error: string | null; error: string | null };
 
@@ -22,6 +22,7 @@ export function MonitorPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [status, setStatus] = useState<HubStatus | null>(null);
+  const [group, setGroup] = useState<BeatGroup | null>(null);   // which average beat: null = the main one
 
   const onMessage = useCallback((m: MonitorMessage) => {
     if (m.type !== "monitor") return;
@@ -62,6 +63,13 @@ export function MonitorPage() {
   const hubUp = stream === "open" && status !== null;
   const s = summary;
   const live = s?.signal === "ok";
+  const pacing: Pacing | null = s?.pacing ?? null;
+  const paced = !!pacing?.paced;
+  const groups = report?.groups ?? {};
+  const shownGroup: BeatGroup | null = group && groups[group] ? group : report?.primary ?? null;
+  const shown: Report | null = report?.ok && shownGroup && groups[shownGroup]
+    ? { ...report, ...groups[shownGroup]!, beats_used: groups[shownGroup]!.beats_used } : report;
+  const kinds = paced ? ["N", "S", "V", "X", "P", "F"] : ["N", "S", "V", "X"];
 
   return (
     <>
@@ -94,12 +102,23 @@ export function MonitorPage() {
           sub={s?.hr_minute ? `${s.hr_minute.toFixed(0)} over the last minute` : "last 10 s"} tone="tone-heart" />
         <Stat label="Breathing" value={s?.breathing.rate?.toFixed(0)} unit="/min"
           sub={s?.breathing.clarity != null ? clarityWords(s.breathing.clarity) : "from the ECG, needs a minute"} />
-        <Stat label="HRV (RMSSD)" value={s?.hrv.rmssd_ms?.toFixed(0)} unit="ms"
-          sub={s?.hrv.sdnn_ms != null ? `SDNN ${s.hrv.sdnn_ms.toFixed(0)} ms` : "needs 20 clean beats"} />
-        <Stat label="State" value={s?.state.available ? levelWord(s.state.level) : null}
-          sub={s?.state.available ? (s.state.reliable ? "against your baseline" : "uncertain, see below") : "no baseline yet"} />
+        <Stat label="HRV (RMSSD)" value={paced && s?.hrv.rmssd_ms == null ? "Off" : s?.hrv.rmssd_ms?.toFixed(0)} unit="ms"
+          sub={paced ? (s?.hrv.rmssd_ms == null ? "paced rhythm: not meaningful" : "own beats only")
+            : s?.hrv.sdnn_ms != null ? `SDNN ${s.hrv.sdnn_ms.toFixed(0)} ms` : "needs 20 clean beats"} />
+        <Stat label="State" value={s?.state.paced_off ? "Off" : s?.state.available ? levelWord(s.state.level) : null}
+          sub={s?.state.paced_off ? "the pacemaker sets the rate" : s?.state.available ? (s.state.reliable ? "against your baseline" : "uncertain, see below") : "no baseline yet"} />
         <Stat label="Rhythm" value={rhythmWord(report, s)}
           sub={s ? `${s.rhythm.counts.V + s.rhythm.counts.S} extra beat(s) in the last minute` : ""} />
+        {paced && (
+          <>
+            <Stat label="Paced" value={pacing?.paced_share != null ? Math.round(pacing.paced_share * 100) : null} unit="%"
+              sub={`${pacing?.own_beats ?? 0} own, ${pacing?.fusion_beats ?? 0} fusion in the last minute`} tone="tone-heart" />
+            <Stat label="Lower rate" value={pacing?.lower_rate?.toFixed(0)} unit="/min"
+              sub={pacing?.source === "profile" && pacing.profile?.lower_rate ? "from your profile" : pacing?.lower_rate ? "from your ECG" : "enter it under Pacemaker"} />
+            <Stat label="Atrial rate" value={pacing?.af ? "Fibrillation" : pacing?.atrial_rate?.toFixed(0)} unit={pacing?.af ? undefined : "/min"}
+              sub={avWords(pacing)} />
+          </>
+        )}
       </div>
 
       {/* ---- rhythm strip */}
@@ -124,7 +143,7 @@ export function MonitorPage() {
             The last minute against your baseline: heart rate up and RMSSD down means more activated.
             {s?.baseline && ` Baseline: ${s.baseline.source === "provisional" ? "the first calm 3 minutes of this session (provisional)" : `resting check${s.baseline.posture ? `, ${s.baseline.posture}` : ""}${s.baseline.at ? `, ${new Date(s.baseline.at).toLocaleString()}` : ""}`}, HR ${s.baseline.hr.toFixed(0)}, RMSSD ${s.baseline.rmssd_ms.toFixed(0)} ms.`}
           </p>
-          <Gauge score={s?.state.score ?? null} muted={!s?.state.reliable} />
+          {!s?.state.paced_off && <Gauge score={s?.state.score ?? null} muted={!s?.state.reliable} />}
           {s?.state.available && (
             <div className="deltas">
               <span>Heart rate <b>{signed(s.state.hr_delta)}</b> /min</span>
@@ -157,11 +176,17 @@ export function MonitorPage() {
               xFormat={(x) => (Math.abs(x) < 1 ? "now" : `${x.toFixed(0)} s`)} yFormat={() => ""}
               describe={(x) => `${(-x).toFixed(0)} s ago`} colorVar="--eeg" />
           )}
-          <div className="deltas">
-            <span>Heart rate swing with the breath <b>{s?.breathing.rsa_bpm?.toFixed(1) ?? "–"}</b> /min</span>
-            <span>Resonance <b>{s?.breathing.resonance != null ? `${Math.round(s.breathing.resonance * 100)} %` : "–"}</b></span>
-          </div>
-          <Pacer resonance={s?.breathing.resonance ?? null} />
+          {s?.breathing.paced_note ? (
+            <p className="note"><Info size={14} aria-hidden="true" /> {s.breathing.paced_note} The breathing pacer is hidden for the same reason.</p>
+          ) : (
+            <>
+              <div className="deltas">
+                <span>Heart rate swing with the breath <b>{s?.breathing.rsa_bpm?.toFixed(1) ?? "–"}</b> /min</span>
+                <span>Resonance <b>{s?.breathing.resonance != null ? `${Math.round(s.breathing.resonance * 100)} %` : "–"}</b></span>
+              </div>
+              <Pacer resonance={s?.breathing.resonance ?? null} />
+            </>
+          )}
         </section>
       </div>
 
@@ -169,6 +194,7 @@ export function MonitorPage() {
       <section>
         <h2>Heart rate variability</h2>
         <p className="muted">From normal-to-normal beats only: extra beats and noise are left out, as in a Holter report.</p>
+        {s?.hrv.note && <p className="note"><Info size={14} aria-hidden="true" /> {s.hrv.note}</p>}
         <div className="numbers">
           <Num label="Mean NN" v={s?.hrv.mean_nn_ms} unit="ms" />
           <Num label="SDNN" v={s?.hrv.sdnn_ms} unit="ms" hint="All variability in the last minute" />
@@ -182,8 +208,9 @@ export function MonitorPage() {
         <div className="hrv-charts">
           <div>
             <div className="chart-title">Beat to beat intervals, last 2 minutes</div>
-            {s && <Tachogram t={s.tachogram.t} rr={s.tachogram.rr_ms} kind={s.tachogram.kind} />}
-            <KindLegend />
+            {s && <Tachogram t={s.tachogram.t} rr={s.tachogram.rr_ms} kind={s.tachogram.kind}
+              floorMs={paced && pacing?.lower_rate_interval_s ? pacing.lower_rate_interval_s * 1000 : null} />}
+            <KindLegend kinds={kinds} />
           </div>
           <div>
             <div className="chart-title">Poincaré plot</div>
@@ -209,11 +236,12 @@ export function MonitorPage() {
         {s && (
           <table className="beats-table">
             <thead>
-              <tr><th></th><th>Normal</th><th>Early, usual shape</th><th>Different shape</th><th>Unclear</th></tr>
+              <tr><th></th><th>{paced ? "Own" : "Normal"}</th><th>Early, usual shape</th><th>Different shape</th><th>Unclear</th>
+                {paced && <><th>Paced</th><th>Fusion</th></>}</tr>
             </thead>
             <tbody>
-              <tr><th>Last minute</th>{(["N", "S", "V", "X"] as const).map((k) => <td key={k}>{s.rhythm.counts[k]}</td>)}</tr>
-              <tr><th>Since start</th>{(["N", "S", "V", "X"] as const).map((k) => <td key={k}>{s.rhythm.counts_total[k]}</td>)}</tr>
+              <tr><th>Last minute</th>{(kinds as ("N" | "S" | "V" | "X" | "P" | "F")[]).map((k) => <td key={k}>{s.rhythm.counts[k] ?? 0}</td>)}</tr>
+              <tr><th>Since start</th>{(kinds as ("N" | "S" | "V" | "X" | "P" | "F")[]).map((k) => <td key={k}>{s.rhythm.counts_total[k] ?? 0}</td>)}</tr>
             </tbody>
           </table>
         )}
@@ -221,6 +249,9 @@ export function MonitorPage() {
           <div className="deltas">
             <span>Longest gap between beats <b>{s.rhythm.longest_rr_s?.toFixed(2) ?? "–"} s</b></span>
             <span>Pauses <b>{s.rhythm.pauses}</b></span>
+            {paced && pacing?.lower_rate_interval_s && (
+              <span>Longer than the pacemaker allows <b>{s.rhythm.over_lower_rate}</b></span>
+            )}
             <span>Irregularity <b>{s.rhythm.irregularity != null ? `${(s.rhythm.irregularity * 100).toFixed(1)} %` : "–"}</b></span>
             {s.rhythm.pattern && <span>Pattern <b>{s.rhythm.pattern}</b></span>}
           </div>
@@ -229,30 +260,46 @@ export function MonitorPage() {
 
       {/* ---- 12 lead */}
       <section>
-        <h2>12 lead ECG, average beat</h2>
-        {report?.ok && report.measure ? (
+        <div className="section-head">
+          <h2>12 lead ECG, average beat</h2>
+          {Object.keys(groups).length > 1 && (
+            <div className="segmented" role="group" aria-label="Which beats">
+              {(["paced", "own", "fusion"] as BeatGroup[]).filter((g) => groups[g]).map((g) => (
+                <button key={g} type="button" aria-pressed={shownGroup === g} onClick={() => setGroup(g)}>
+                  {{ paced: "Paced", own: "Own", fusion: "Fusion" }[g]} ({groups[g]!.beats_used})
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {shown?.ok && shown.measure ? (
           <>
             <p className="muted">
-              The median of {report.beats_used} normal beats from the last {report.window_s?.toFixed(0)} s, at the
+              The median of {shown.beats_used} {shownGroup === "paced" ? "paced" : shownGroup === "fusion" ? "fusion" : "normal"} beats
+              from the last {shown.window_s?.toFixed(0)} s, at the
               proportions of a printout: 25 mm/s, 10 mm/mV, small squares 40 ms × 0.1 mV. Hover a lead for its numbers.
+              {shownGroup === "paced" && " On paced beats the axis, ST and T are what pacing makes: they are shown, not rated."}
             </p>
-            <TwelveLead report={report} />
+            <TwelveLead report={shown} />
             <div className="measures">
               <div className="numbers">
-                <Num label="Heart rate" v={report.measure.intervals.hr} unit="/min" />
-                <Num label="P duration" v={report.measure.intervals.p_ms} unit="ms" hint="usual up to 120" />
-                <Num label="PR" v={report.measure.intervals.pr_ms} unit="ms" hint="usual 120 to 200" />
-                <Num label="QRS" v={report.measure.intervals.qrs_ms} unit="ms" hint="usual below 110" />
-                <Num label="QT" v={report.measure.intervals.qt_ms} unit="ms" />
-                <Num label="QTc Fridericia" v={report.measure.intervals.qtc_fridericia_ms} unit="ms" hint="usual 340 to 450 (men), 460 (women)" />
-                <Num label="QTc Bazett" v={report.measure.intervals.qtc_bazett_ms} unit="ms" />
-                <Num label="QRS axis" v={axisText(report.measure.axis_deg.qrs)} unit="°" hint="usual -30 to +90" />
-                <Num label="P axis" v={axisText(report.measure.axis_deg.p)} unit="°" hint="usual 0 to +75" />
-                <Num label="T axis" v={axisText(report.measure.axis_deg.t)} unit="°" />
+                <Num label="Heart rate" v={shown.measure.intervals.hr} unit="/min" />
+                <Num label="P duration" v={shown.measure.intervals.p_ms} unit="ms" hint="usual up to 120" />
+                {shownGroup === "paced"
+                  ? <Num label="AV delay" v={pacing?.av === "fixed" ? pacing.av_delay_ms : null} unit="ms" hint="a setting of the device: shown only when the ventricles follow the atria" />
+                  : <Num label="PR" v={shown.measure.intervals.pr_ms} unit="ms" hint="usual 120 to 200" />}
+                <Num label="QRS" v={shown.measure.intervals.qrs_ms} unit="ms" hint={shownGroup === "paced" ? "paced: wide by nature" : "usual below 110"} />
+                <Num label="QT" v={shown.measure.intervals.qt_ms} unit="ms" />
+                <Num label="QTc Fridericia" v={shown.measure.intervals.qtc_fridericia_ms} unit="ms" hint={shownGroup === "paced" ? "lengthened by the wide QRS: not judged" : "usual 340 to 450 (men), 460 (women)"} />
+                <Num label="QTc Bazett" v={shown.measure.intervals.qtc_bazett_ms} unit="ms" />
+                <Num label="QRS axis" v={axisText(shown.measure.axis_deg.qrs)} unit="°" hint={shownGroup === "paced" ? "shown, not rated" : "usual -30 to +90"} />
+                <Num label="P axis" v={axisText(shown.measure.axis_deg.p)} unit="°" hint="usual 0 to +75" />
+                <Num label="T axis" v={axisText(shown.measure.axis_deg.t)} unit="°" />
               </div>
-              <AxisDial qrs={report.measure.axis_deg.qrs} p={report.measure.axis_deg.p} t={report.measure.axis_deg.t} />
+              <AxisDial qrs={shown.measure.axis_deg.qrs} p={shown.measure.axis_deg.p} t={shown.measure.axis_deg.t} />
             </div>
-            <LeadTable report={report} />
+            {paced && <PWavePanel pacing={pacing!} />}
+            <LeadTable report={shown} />
           </>
         ) : (
           <p className="muted">{report?.reason ?? "Waiting for the first report from the hub."}</p>
@@ -397,4 +444,27 @@ function signed(v: number | null) {
 
 function axisText(v: number | null) {
   return v === null ? null : `${v > 0 ? "+" : ""}${v.toFixed(0)}`;
+}
+
+/** The P waves, found apart from the QRS: the atrial rate, and the AV delay only when it is fixed. */
+function PWavePanel({ pacing }: { pacing: Pacing }) {
+  return (
+    <div className="p-panel">
+      <div className="chart-title">P waves, found on their own</div>
+      <p className="paced-note">
+        Every beat's average QRS and T are taken away; what is left holds the P waves wherever they fall.
+      </p>
+      <div className="numbers">
+        <Num label="Atrial rate" v={pacing.af ? "fibrillation" : pacing.atrial_rate} unit={pacing.af ? undefined : "/min"} />
+        <Num label="Atria and ventricles" v={avWords(pacing)} />
+        <Num label="AV delay" v={pacing.av === "fixed" ? pacing.av_delay_ms : null} unit="ms"
+          hint="Shown only when every P wave is followed by a paced beat after the same delay" />
+      </div>
+    </div>
+  );
+}
+
+function avWords(p: Pacing | null) {
+  if (!p) return "";
+  return p.av === "independent" ? "independent" : p.av === "fixed" ? "linked (tracked)" : p.av === "af" ? "atrial fibrillation" : "not clear yet";
 }

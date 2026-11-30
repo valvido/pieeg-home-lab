@@ -106,6 +106,12 @@ export class LiveVcg {
   /** Sample numbers of the R peaks found. */
   beats: number[] = [];
   template: Template | null = null;
+  /**
+   * With a pacemaker there are two kinds of beats (paced and the person's own): one average
+   * each, the most common first. template is groups[0]. groupOf gives the group of an R peak.
+   */
+  groups: Template[] = [];
+  groupOf = new Map<number, number>();
   /** Counts up whenever template changes. */
   version = 0;
 
@@ -246,21 +252,70 @@ export class LiveVcg {
     const newest = complete[complete.length - 1];
     if (newest === this.averagedUpTo) return;
     this.averagedUpTo = newest;
-    const use = complete.slice(-AVERAGE_BEATS);
-    const len = pre + post + 1;
-    const axes = [this.x, this.y, this.z, this.ii].map((axis) => {
-      const out = new Float32Array(len);
-      const column = new Array<number>(use.length);
-      for (let k = 0; k < len; k++) {
-        use.forEach((r, b) => { column[b] = axis[r - pre + k - this.start]; });
-        out[k] = median(column);
-      }
-      return out;
-    });
     const gaps = this.beats.slice(1).map((r, k) => r - this.beats[k]).slice(-AVERAGE_BEATS);
     const rr = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length / fs : 1;
-    this.template = delineate(fs, pre, axes[0], axes[1], axes[2], axes[3], use.length, rr);
+    // Sort the beats by the shape of their QRS: one group, or two with a pacemaker
+    const recent = complete.slice(-3 * AVERAGE_BEATS);
+    const sorted = this.sortByShape(recent);
+    const len = pre + post + 1;
+    const average = (use: number[]) => {
+      const axes = [this.x, this.y, this.z, this.ii].map((axis) => {
+        const out = new Float32Array(len);
+        const column = new Array<number>(use.length);
+        for (let k = 0; k < len; k++) {
+          use.forEach((r, b) => { column[b] = axis[r - pre + k - this.start]; });
+          out[k] = median(column);
+        }
+        return out;
+      });
+      return delineate(fs, pre, axes[0], axes[1], axes[2], axes[3], use.length, rr);
+    };
+    this.groups = sorted.filter((g) => g.length >= 3 || g === sorted[0]).map((g) => average(g.slice(-AVERAGE_BEATS)));
+    this.template = this.groups[0];
     this.version++;
+  }
+
+  /**
+   * Beats of the same QRS shape together, the biggest group first; each beat lined up on its
+   * group's first beat (on a wide QRS the largest |V| can jump between two lobes).
+   */
+  private sortByShape(rs: number[]): number[][] {
+    const fs = this.fs;
+    const from = Math.round(-0.08 * fs), to = Math.round(0.12 * fs), reach = Math.round(0.12 * fs);
+    const ok = (r: number) => r + from - reach - this.start >= 0 && r + to + reach - this.start < this.x.length;
+    const corr = (a: number, b: number) => {
+      let ab = 0, aa = 0, bb = 0;
+      for (let k = from; k <= to; k++) {
+        const i = a + k - this.start, j = b + k - this.start;
+        for (const axis of [this.x, this.y, this.z]) { ab += axis[i] * axis[j]; aa += axis[i] ** 2; bb += axis[j] ** 2; }
+      }
+      return aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+    };
+    const best = (seed: number, r: number) => {
+      let c = -1, at = r;
+      for (let s = -reach; s <= reach; s++) {
+        const v = corr(seed, r + s);
+        if (v > c) { c = v; at = r + s; }
+      }
+      return { c, at };
+    };
+    const seeds: number[] = [];
+    const groups: number[][] = [];
+    for (const r of rs) {
+      if (!ok(r)) continue;
+      let placed = false;
+      for (let g = 0; g < seeds.length && !placed; g++) {
+        const m = best(seeds[g], r);
+        if (m.c >= 0.85) { groups[g].push(m.at); this.groupOf.set(r, g); placed = true; }
+      }
+      if (!placed && seeds.length < 2) { seeds.push(r); groups.push([r]); this.groupOf.set(r, seeds.length - 1); }
+    }
+    if (!groups.length) return [rs];
+    const order = groups.map((_, g) => g).sort((a, b) => groups[b].length - groups[a].length);
+    const remap = new Map(order.map((g, k) => [g, k]));
+    for (const [r, g] of this.groupOf) this.groupOf.set(r, remap.get(g) ?? g);
+    if (this.groupOf.size > 400) this.groupOf = new Map([...this.groupOf].slice(-200));
+    return order.map((g) => groups[g]);
   }
 
   /** The vector at a sample number, between samples linearly; null where nothing is kept. */
@@ -533,7 +588,7 @@ export function replayLoop(t: Template) {
 }
 
 /** The atria squeeze in the 170 ms after the peak of the P wave. */
-function atrialContraction(sinceP: number) {
+export function atrialContraction(sinceP: number) {
   const from = 0.03, length = 0.17;
   const u = (sinceP - from) / length;
   return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) ** 2;

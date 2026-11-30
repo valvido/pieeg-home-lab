@@ -9,7 +9,7 @@ The PiEEG-8 connects your skin directly to the electronics and has **no isolatio
 3. **No cable to anything on the mains.** No wall charger, no HDMI to a TV or monitor, no USB to a plugged in computer, and **no Ethernet cable** (the Pi 3 has a network port, leave it empty).
 4. **Laptop on battery, WiFi only.** Unplug the laptop's charger before the electrodes go on. The laptop never gets a cable to the Pi.
 5. **Not a medical device.** Learning and research only. No diagnosis, monitoring or treatment of anything. PiEEG: the board "has not been certified by any regulator for use with the human body".
-6. **Implants.** Don't put electrodes on anyone with a pacemaker or other implanted electronic device without a physician's approval. The Bias electrode is connected to an amplifier output on the board (see [below](#what-the-bias-electrode-does)), and an implant isn't designed with that in mind. Without approval, be the researcher and [record someone else](recording-someone-else.md). Skip ECG experiments (wrists, chest) for that person entirely.
+6. **Pacemakers and ICDs.** Used under rules 1 to 4, the board sends far less than a microampere through the body, at least a hundred times less than the smallest current known to disturb a pacemaker. ECG and EEG are fine with a pacemaker or an ICD (a defibrillator) under these rules. Read [Pacemakers and ICDs](#pacemakers-and-icds) once: it explains why, and lists the four things that must never happen with an implant. For other implanted electronics (neurostimulators, insulin pumps, cochlear implants) this hasn't been worked out: ask that implant's clinic first.
 7. **Skin.** Clean, intact skin only. Stop if a sticker itches or burns.
 8. **Bare board.** The PiEEG-8 has no case. Hold it by the edges, touch something metal first to discharge static, keep drinks away. Check the cables before each session.
 
@@ -52,6 +52,43 @@ Facts from the register values PiEEG Server writes to the ADS1299 ([hardware.py]
 | LOFF_SENSP, LOFF_SENSN | `0x00` | Lead off detection off: no test current is sent through any electrode |
 | CONFIG4 | `0x00` | Lead off comparators off |
 
-So the Bias electrode connects the body to a fixed voltage driven by an amplifier, a common design in EEG amplifiers. It's still a direct electrical connection to the body, on a board that isn't certified for medical use, and PiEEG's [specification](https://docs.pieeg.com/hardware/devices/pieeg-8/specification/) and safety pages give no leakage current figure. That's the reason for rule 6. Nobody should read these facts as a safety approval for an implant: only a physician can give that.
+So the Bias electrode connects the body to a fixed voltage driven by an amplifier, a common design in EEG amplifiers. Current only flows from it if the body has a second path to a different voltage, and with everything on battery there is none. PiEEG's [specification](https://docs.pieeg.com/hardware/devices/pieeg-8/specification/) and safety pages give no leakage current figure; what this means for a pacemaker is worked out below.
+
+## Pacemakers and ICDs
+
+### What disturbs one
+
+A pacemaker or ICD listens for the heart's own signal through its lead. The realistic way to disturb it from outside is 50 Hz mains current flowing through the chest, which it can mistake for heartbeats. Measured in patients:
+
+| How the device listens | Current through the body that disturbed it |
+|---|---|
+| Unipolar (between the lead tip and the device's case) | 27 to 250 µA, below what you can feel |
+| Bipolar (between two contacts close together on the lead, usual today) | Only above about 170 µA |
+
+Disturbed, a pacemaker does one of two things. It either stops pacing because it thinks the heart beats on its own (inhibition), or it notices the noise and paces at a fixed rate (noise reversion, the built-in protection). Inhibition is the dangerous one for someone who depends on the pacemaker, for example after a complete AV block. An ICD listens about ten times more sensitively than a pacemaker, so it can also mistake mains current for an arrhythmia and shock: this has happened with leaking pool pumps and showers.
+
+### What this board does
+
+- It runs on 5 V from a battery and floats: nothing in the system is connected to earth or the mains.
+- The inputs draw picoamperes. The Bias electrode holds the body at a fixed DC voltage, and with no second path no current flows through it beyond nanoamperes. A pacemaker's sensing ignores DC.
+- It can't make 50 Hz: there is nothing but the battery.
+- Lead off detection is off (the registers above), so no test current goes through the electrodes.
+
+That is well under 1 µA, at least a hundred times below the lowest threshold above, and a thousand times below the bipolar one. Under rules 1 to 4 the board can't realistically disturb a pacemaker.
+
+### Never, with a pacemaker or an ICD
+
+1. **Anything on the mains while the stickers are on.** Rules 1 to 4 already forbid it for everyone. It matters more here: a wall charger may leak up to 250 µA even when it works correctly, and with stickers on the chest that current crosses the heart the moment you touch something earthed (a radiator, a metal sink, a laptop on its charger). That is exactly the range in the table.
+2. **Lead off detection switched on.** The ADS1299 can send a test current of up to 24 µA through the electrodes, at 7.8 or 31.2 Hz, in the band a pacemaker listens to. This kit's PiEEG Server leaves it off (LOFF_SENSP, LOFF_SENSN and CONFIG4 at `0x00`). Don't change those registers or install a server version that sets them.
+3. **Magnets near the device.** A magnetic powerbank (MagSafe style), magnetic clips or a speaker closer than 15 cm puts a pacemaker into magnet mode (pacing at a fixed rate) and pauses an ICD's shock therapy. Keep them away from the chest.
+4. **The Pi on the chest.** Its WiFi is weaker than a phone's; keep it at least 15 cm from the device, as with a phone. On a shelf or a table it is far enough.
+
+### Worth knowing from your device clinic
+
+Whether you depend on the pacemaker, whether it listens bipolar (likely with a modern lead) and whether noise reversion is on. None of it changes the four points above, but it tells you how much margin you have.
+
+PiEEG's own safety page asks for a physician's approval before use with an implant. This section is this kit's analysis of the hardware and of published measurements, not a certification of the board.
+
+Sources: [ADS1299 datasheet](https://www.ti.com/lit/ds/symlink/ads1299.pdf) · [Astridge et al. 1993, dual chamber pacemakers and 50 Hz](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-8159.1993.tb00990.x) · [Kaye et al. 1988, 50 Hz and implanted pacemakers](https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-8159.1988.tb03944.x) · [50 Hz AC and inhibition of unipolar pacemakers](https://pubmed.ncbi.nlm.nih.gov/2099525/) · [unipolar against bipolar at 50 Hz](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5590432/) · [ICD shocks at a swimming pool](https://academic.oup.com/europace/article/16/8/1124/548204) · [ICD shock in a shower](https://doi.org/10.1023%2fA%3a1009834100540)
 
 Official pages: [PiEEG-8 safety](https://docs.pieeg.com/hardware/devices/pieeg-8/safety/) · [liability notice](https://pieeg.com/liability/)

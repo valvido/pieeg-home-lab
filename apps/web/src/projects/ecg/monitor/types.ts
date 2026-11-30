@@ -2,7 +2,60 @@
 
 export const LEADS = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"] as const;
 export type Lead = (typeof LEADS)[number];
-export type Kind = "N" | "S" | "V" | "X";
+export type Kind = "N" | "S" | "V" | "X" | "P" | "F";
+
+/** What the person said about their pacemaker (packages/ecg/src/ecg/pacing.py, PROFILE_FIELDS). */
+export type PacemakerProfile = {
+  has_pacemaker: boolean;
+  chambers?: "one" | "two" | "leadless" | "three" | null;
+  lead_position?: "septum" | "rv-tip" | null;
+  lower_rate?: number | null;
+  upper_rate?: number | null;
+  rate_response?: boolean | null;
+  mode?: "VVI" | "VVIR" | "VDD" | "DDD" | "DDDR" | "AAI" | "AAIR" | null;
+  av_delay_ms?: number | null;
+  reason?: "av-block" | "sinus-node" | "af" | "other" | null;
+  icd?: boolean | null;
+  model?: string | null;
+  updated_at?: string;
+};
+
+export type PacingSite = "lbb" | "his" | "rv" | "biv" | "septum";
+
+/** The pacing context: what was detected and what the person said, in one place (pacing.context). */
+export type Pacing = {
+  paced: boolean;
+  source: "profile" | "detected" | null;
+  level: "none" | "possible" | "likely";
+  profile: PacemakerProfile | null;
+  kind: "VVI" | "tracking" | "af" | "atrial" | null;
+  site: PacingSite | null;
+  lower_rate: number | null;
+  lower_rate_interval_s: number | null;
+  av: "independent" | "fixed" | "af" | null;
+  av_delay_ms: number | null;
+  atrial_rate: number | null;
+  rate_response: boolean | null;
+  af: boolean;
+  notes: string[];
+  ask: boolean;
+  no_pacemaker_but_evidence: boolean;
+  detected?: {
+    level: Pacing["level"];
+    evidence: string[];
+    site: PacingSite | null;
+    site_confidence: "low" | "medium" | null;
+    lower_rate: number | null;
+    av_delay_ms: number | null;
+    atrial_rate: number | null;
+    rate_response: boolean | null;
+    block_without_pacing: boolean;
+  };
+  paced_share?: number | null;
+  own_beats?: number;
+  fusion_beats?: number;
+  paced_beats?: number;
+};
 
 export type Finding = { level: "normal" | "note" | "check"; topic: string; title: string; detail: string };
 
@@ -12,6 +65,7 @@ export type Baseline = {
   ln_rmssd: number;
   breathing: number | null;
   source: "resting check" | "provisional";
+  before_profile?: boolean;
   posture?: string | null;
   at?: string;
 };
@@ -39,6 +93,9 @@ export type Summary = {
   rhythm: {
     counts: Record<Kind, number>;
     counts_total: Record<Kind | "U", number>;
+    paced_share: number | null;
+    over_lower_rate: number;
+    longest_over_lower_rate_s: number | null;
     pattern: "run" | "couplet" | "bigeminy" | null;
     irregularity: number | null;
     pauses: number;
@@ -59,6 +116,7 @@ export type Summary = {
     spectrum: { freq_hz: number[]; power: number[] } | null;
     freq_window_s: number;
     poincare: [number, number][];
+    note: string | null;
   };
   breathing: {
     rate: number | null;
@@ -70,6 +128,7 @@ export type Summary = {
     rsa_bpm: number | null;
     resonance: number | null;
     peak_per_min: number | null;
+    paced_note: string | null;
   };
   state: {
     available: boolean;
@@ -80,7 +139,9 @@ export type Summary = {
     rmssd_change_pct: number | null;
     reliable: boolean;
     notes: string[];
+    paced_off?: boolean;
   };
+  pacing: Pacing;
   protocol: TestState | null;
   results: Partial<Record<TestKind, TestResult>>;
   baseline: Baseline | null;
@@ -100,6 +161,16 @@ export type LeadMeasure = {
   noise_uv: number | null;
 };
 
+export type BeatGroup = "own" | "paced" | "fusion";
+
+/** The average beat of one kind of beat (own, paced or fusion). */
+export type GroupAverage = {
+  leads: Record<Lead, number[]>;
+  lead_ok: Record<Lead, boolean>;
+  measure: Measure;
+  beats_used: number;
+};
+
 export type Report = {
   ok: boolean;
   reason: string | null;
@@ -109,7 +180,14 @@ export type Report = {
   window_s?: number;
   leads?: Record<Lead, number[]>;
   lead_ok?: Record<Lead, boolean>;
-  measure?: {
+  primary?: BeatGroup | null;
+  groups?: Partial<Record<BeatGroup, GroupAverage>>;
+  pacing?: Pacing;
+  measure?: Measure;
+  findings?: Finding[];
+};
+
+export type Measure = {
     points_ms: Record<"p_on" | "p_peak" | "p_off" | "qrs_on" | "qrs_off" | "t_peak" | "t_end" | "st", number | null>;
     intervals: {
       rr_ms: number;
@@ -124,8 +202,6 @@ export type Report = {
     axis_deg: { p: number | null; qrs: number | null; t: number | null };
     p_wave: boolean;
     leads: Record<Lead, LeadMeasure>;
-  };
-  findings?: Finding[];
 };
 
 export type MonitorMessage = {

@@ -20,6 +20,15 @@ tested with anything that has them:
     m.breathing(t0, t1)   median breathing rate in that time
     m.rr_after(t)         the beat distances (s) after time t, in order
     m.baseline_from(t0, t1)  heart rate, RMSSD and their spread in calm rest
+    m.pacing              the pacing context (pacing.py), if the monitor has one
+    m.paced_share(t0, t1) the share of paced and fusion beats in that time
+
+With a pacemaker the tests report what still means something. The resting check gives
+the heart rate and the paced share, no HRV. Standing up and the recovery after exercise
+measure the device when it paces at a fixed rate ("not meaningful"); with rate response
+they show the device's response; with a device that follows the atria they show the
+person's own sinus node, passed on. None of them gives a "weak response" or "slow
+recovery" verdict that is really the device's programming.
 """
 
 import numpy as np
@@ -56,6 +65,27 @@ def _r(v, digits=1):
     return None if v is None else round(float(v), digits)
 
 
+def _pacing(m):
+    ctx = getattr(m, "pacing", None)
+    return ctx if ctx and ctx.get("paced") else None
+
+
+def _device(ctx) -> str:
+    """What a heart rate change means with this pacemaker: fixed, rate-response or tracking."""
+    if ctx.get("kind") == "tracking":
+        return "tracking"
+    return "rate-response" if ctx.get("rate_response") else "fixed"
+
+
+DEVICE_NOTES = {
+    "fixed": "The pacemaker sets the rate, so this test measures the device, not you: not meaningful while you are paced.",
+    "rate-response": "The pacemaker raises the rate with activity: the result shows the device's rate response, "
+                     "not your nervous system's.",
+    "tracking": "The pacemaker follows your atria, so the heart rate change is your own sinus node's, passed on by "
+                "the device. The beat to beat measures are left out.",
+}
+
+
 class Resting(Protocol):
     kind = "resting"
     SETTLE, MEASURE = 30.0, 150.0
@@ -69,6 +99,17 @@ class Resting(Protocol):
 
     def result(self, m):
         out = {"kind": self.kind, "posture": self.options.get("posture", "sitting"), "ok": False, "notes": []}
+        ctx = _pacing(m)
+        if ctx:
+            t0, t1 = self.start + self.SETTLE, self.start + self.total
+            hr = m.hr(t0, t1)
+            if hr is None:
+                out["notes"].append("Too few clean beats: check the stickers, then try again.")
+                return out
+            out.update(ok=True, paced=True, hr=_r(hr), paced_share=_r(m.paced_share(t0, t1), 2), rmssd_ms=None)
+            out["notes"].append("With a pacemaker the resting check gives the heart rate and how many beats were "
+                                "paced. HRV is left out, and the result is not used as a stress baseline.")
+            return out
         b = m.baseline_from(self.start + self.SETTLE, self.start + self.total)
         if b is None:
             out["notes"].append("Too few clean beats: check the stickers, then try again.")
@@ -97,6 +138,9 @@ class Orthostatic(Protocol):
         stand = self.start + self.LIE
         lying = m.stats(self.start + 30, stand - 10)
         out = {"kind": self.kind, "ok": False, "notes": []}
+        if _pacing(m) and (lying is None or lying["share_normal"] < 0.7):   # paced beats are not NN: the rate is enough
+            hr = m.hr(self.start + 30, stand - 10)
+            lying = None if hr is None else {"hr": hr, "rmssd_ms": None, "share_normal": 1.0}
         if lying is None or lying["share_normal"] < 0.7:
             out["notes"].append("Too few clean beats while lying: check the stickers, then try again.")
             return out
@@ -105,11 +149,21 @@ class Orthostatic(Protocol):
         standing = m.stats(stand + 60, stand + self.STAND)
         rr = m.rr_after(stand)
         ratio = max(rr[19:40]) / min(rr[4:25]) if len(rr) >= 40 else None
+        ctx = _pacing(m)
+        if ctx:
+            out["device"] = device = _device(ctx)
+            out["meaningful"] = device != "fixed"
+            out["notes"].append(DEVICE_NOTES[device])
+            lying = {**lying, "rmssd_ms": None}
+            standing = None
+            ratio = None
         out.update(ok=True, lying_hr=_r(lying["hr"]), lying_rmssd_ms=_r(lying["rmssd_ms"]),
                    peak_hr=_r(peak), rise_bpm=_r(None if peak is None else peak - lying["hr"]),
                    standing_hr=_r(end), sustained_rise_bpm=_r(None if end is None else end - lying["hr"]),
                    standing_rmssd_ms=_r(standing["rmssd_ms"] if standing else None),
                    ratio_30_15=_r(ratio, 2))
+        if ctx:
+            return out
         if out["sustained_rise_bpm"] is not None and out["sustained_rise_bpm"] >= 30:
             out["notes"].append("The heart rate stayed 30 or more above lying. With dizziness on standing, this is "
                                 "worth mentioning to a doctor (they test for 10 minutes, this is 3).")
@@ -137,6 +191,12 @@ class Recovery(Protocol):
         peak = max(before)
         out.update(ok=True, peak_hr=_r(peak), hr_60s=_r(at60), hr_120s=_r(at120),
                    hrr_60_bpm=_r(peak - at60), hrr_120_bpm=_r(None if at120 is None else peak - at120))
+        ctx = _pacing(m)
+        if ctx:
+            out["device"] = device = _device(ctx)
+            out["meaningful"] = device != "fixed"
+            out["notes"].append(DEVICE_NOTES[device])
+            return out
         if peak < 110:
             out["notes"].append("The heart rate at the start was low: HRR means most after real effort.")
         if out["hrr_60_bpm"] <= 12:
