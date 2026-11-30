@@ -137,12 +137,15 @@ export function LineChart({
 
 export const KIND_NAMES: Record<string, string> = {
   N: "Normal", S: "Early, usual shape", V: "Different shape (wide/early)", X: "Unclear or noise",
+  P: "Paced", F: "Fusion (own and paced)",
 };
 
 function KindMark({ kind, x, y, r = 4 }: { kind: string; x: number; y: number; r?: number }) {
   if (kind === "V") return <rect className={`mark kind-${kind}`} x={x - r} y={y - r} width={2 * r} height={2 * r} rx={1} />;
   if (kind === "S") return <path className={`mark kind-${kind}`} d={`M${x},${y - r - 1}L${x + r + 1},${y + r}L${x - r - 1},${y + r}Z`} />;
   if (kind === "X") return <circle className={`mark kind-${kind}`} cx={x} cy={y} r={r - 0.5} />;
+  if (kind === "P") return <path className={`mark kind-${kind}`} d={`M${x},${y - r - 1}L${x + r + 1},${y}L${x},${y + r + 1}L${x - r - 1},${y}Z`} />;
+  if (kind === "F") return <path className={`mark kind-${kind}`} d={`M${x - r},${y - r}L${x + r},${y + r}M${x + r},${y - r}L${x - r},${y + r}`} style={{ stroke: "var(--emg)", strokeWidth: 2 }} />;
   return <circle className={`mark kind-${kind}`} cx={x} cy={y} r={r - 1} />;
 }
 
@@ -159,17 +162,18 @@ export function KindLegend({ kinds = ["N", "S", "V", "X"] }: { kinds?: string[] 
   );
 }
 
-/** Every beat distance of the last two minutes; shape and colour by the beat's label. */
-export function Tachogram({ t, rr, kind }: { t: number[]; rr: number[]; kind: string[] }) {
+/** Every beat distance of the last two minutes; shape and colour by the beat's label.
+ * floorMs: the pacemaker's lower rate interval, drawn as a line. */
+export function Tachogram({ t, rr, kind, floorMs = null }: { t: number[]; rr: number[]; kind: string[]; floorMs?: number | null }) {
   const [box, width] = useWidth<HTMLDivElement>();
   const height = 150;
   const m = { l: 52, r: 8, t: 8, b: 20 };
   const w = Math.max(10, width - m.l - m.r);
   const h = height - m.t - m.b;
-  const [y0, y1] = extent(rr, 0.15);
+  const [y0, y1] = extent(floorMs ? [...rr, floorMs] : rr, 0.15);
   const sx = (x: number) => m.l + ((x + 120) / 120) * w;
   const sy = (y: number) => m.t + h - ((y - y0) / (y1 - y0)) * h;
-  const normal = t.map((x, i) => (kind[i] === "N" ? `${sx(x).toFixed(1)},${sy(rr[i]).toFixed(1)}` : null));
+  const normal = t.map((x, i) => (kind[i] === "N" || kind[i] === "P" ? `${sx(x).toFixed(1)},${sy(rr[i]).toFixed(1)}` : null));
   let d = "";
   normal.forEach((p, i) => {
     if (p) d += `${i && normal[i - 1] ? "L" : "M"}${p}`;
@@ -186,10 +190,18 @@ export function Tachogram({ t, rr, kind }: { t: number[]; rr: number[]; kind: st
         {[-120, -90, -60, -30, 0].map((x) => (
           <text key={x} className="chart-tick" x={sx(x)} y={height - 4} textAnchor="middle">{x === 0 ? "now" : `${x} s`}</text>
         ))}
+        {floorMs && (
+          <g>
+            <line className="chart-floor" x1={m.l} x2={m.l + w} y1={sy(floorMs)} y2={sy(floorMs)} />
+            <text className="chart-tick" x={m.l + w - 4} y={sy(floorMs) - 4} textAnchor="end">
+              lower rate, {(60000 / floorMs).toFixed(0)}/min
+            </text>
+          </g>
+        )}
         <path d={d} className="chart-line thin" style={{ stroke: "var(--trace-raw)" }} />
         {t.map((x, i) => (
           <g key={i}>
-            <KindMark kind={kind[i]} x={sx(x)} y={sy(rr[i])} r={kind[i] === "N" ? 3 : 5} />
+            <KindMark kind={kind[i]} x={sx(x)} y={sy(rr[i])} r={kind[i] === "N" || kind[i] === "P" ? 3 : 5} />
             <circle cx={sx(x)} cy={sy(rr[i])} r={8} className="hit">
               <title>{`${rr[i]} ms (${(60000 / rr[i]).toFixed(0)} per min), ${-x.toFixed(0)} s ago: ${KIND_NAMES[kind[i]] ?? kind[i]}`}</title>
             </circle>

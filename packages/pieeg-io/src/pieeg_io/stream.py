@@ -113,6 +113,17 @@ def parse_welcome(raw: str):
     return None
 
 
+def parse_registers(raw: str):
+    """Return the register dict of a {"registers": {...}} answer, or None."""
+    try:
+        msg = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(msg, dict) and isinstance(msg.get("registers"), dict):
+        return msg["registers"]
+    return None
+
+
 class EEGStream:
     """Background reader. Call .get_new() to drain the samples received so far.
 
@@ -121,13 +132,15 @@ class EEGStream:
     """
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
-                 raw: bool = False, check_every: float = 5.0):
+                 raw: bool = False, check_every: float = 5.0, ask_registers: bool = False):
         self.url = f"ws://{host}:{port}"
         self.raw = raw
         self.check_every = check_every if raw else None
         self.server_info: dict = {}      # the latest welcome message: sample_rate, channels, filter, ...
         self.filters_at_start = None     # ServerFilters from the first welcome message
         self.events: list = []           # what happened, with wall clock time and the last sample number
+        self.ask_registers = ask_registers
+        self.registers: dict | None = None  # the ADS1299 registers, if the server answers read_registers
         self.possibly_filtered: list = []  # [first_n, last_n] ranges that may hold filtered samples
         self.discarded = 0               # samples dropped while the server filters settled
         self.samples_received = 0        # data frames received, all connections together
@@ -257,6 +270,10 @@ class EEGStream:
                 w = parse_welcome(raw)
                 if w is not None:
                     await self._on_welcome(ws, w)
+                    continue
+                regs = parse_registers(raw)
+                if regs is not None:
+                    self.registers = regs
         finally:
             if probe is not None and not probe.done():
                 probe.cancel()
@@ -273,6 +290,11 @@ class EEGStream:
             self._log("reconnected", f"server filters: {state.describe()}")
         self._connected.set()
         self.last_error = None
+        if isinstance(w.get("registers"), dict):
+            self.registers = w["registers"]
+        elif self.ask_registers:
+            # PiEEG Server 0.49.0 is not known to answer this; an unknown command is ignored
+            await ws.send(json.dumps({"cmd": "read_registers"}))
         if self.raw and (state.any_on() or state.unknown()):
             await self._switch_off(ws, "they were on" if state.any_on() else "their state was unknown")
         self._next_check = time.monotonic() + (self.check_every or 0)

@@ -32,12 +32,24 @@ MIN_HR_SD = 2.5       # bpm
 MIN_NORMAL = 40       # normal beat distances needed in the minute
 
 
-def score(now: dict, baseline: dict | None, breathing: float | None, ectopic_share: float) -> dict:
+def score(now: dict, baseline: dict | None, breathing: float | None, ectopic_share: float,
+          paced: bool = False, paced_share: float | None = None) -> dict:
     """now: {"hr", "rmssd_ms", "n_normal"} of the last minute. baseline: from
-    Monitor.baseline_from(). Returns the score, its words and notes on how far to trust it."""
+    Monitor.baseline_from(). Returns the score, its words and notes on how far to trust it.
+
+    paced: a pacemaker sets (part of) the rhythm. A paced rhythm is even by design, so its
+    beat to beat variation is near zero: read as HRV it would say "much more activated".
+    The score then uses the person's own beats only, and is off when there are too few."""
     out = {"available": False, "score": None, "level": None, "label": None,
            "hr_delta": None, "rmssd_change_pct": None, "reliable": False, "notes": [],
-           "baseline": baseline}
+           "baseline": baseline, "paced_off": False}
+    if paced and (now.get("n_normal", 0) < MIN_NORMAL or (paced_share or 0) > 0.5):
+        out["paced_off"] = True
+        out["notes"].append("Off while the pacemaker sets the rhythm: paced beats come at the device's interval, "
+                            "so heart rate and HRV no longer show how activated you are.")
+        return out
+    if baseline is not None and baseline.get("before_profile"):
+        out["notes"].append("Your baseline is from before you entered your pacemaker details: run a new resting check.")
     if baseline is None:
         out["notes"].append("No baseline yet: sit still for 3 minutes, or run a resting check.")
         return out

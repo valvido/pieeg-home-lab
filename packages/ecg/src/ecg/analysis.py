@@ -18,8 +18,17 @@ The report is a plain dict, ready to be stored or sent as JSON:
     events         pauses, early beats, fast and slow episodes
     hourly         the same numbers hour by hour
 
+    pacing         with a pacemaker profile: the lower rate, how many beats and how much time
+                   sit at it, and pauses longer than the device allows
+
 One lead and a few simple rules: this describes a recording, it does not diagnose.
 A hospital ECG has 12 leads and a cardiologist reading it.
+
+With a pacemaker (the profile saved with the recording) one lead can't tell a paced beat by
+its shape, so beats that come at exactly the lower rate interval are counted as paced. HRV
+then follows the rule of the live view: from the person's own beats only, and not at all
+when the pacemaker sets most of the rhythm. Slow stretches at the lower rate are the
+device's setting, not events.
 """
 
 from dataclasses import replace
@@ -31,9 +40,10 @@ from scipy import signal
 from biosignal import Chunk
 from ecg.config import EcgConfig
 from ecg.hrv import frequency_domain, local_median, normal_intervals, time_domain
+from ecg.pacing import rate_floor
 from ecg.pipeline import EcgPipeline
 
-VERSION = 1          # raise it when the report changes: stored reports are computed again
+VERSION = 2          # raise it when the report changes: stored reports are computed again
 BLOCK_S = 300        # s, how much runs through the pipeline at once
 WINDOW_S = 5         # s, the signal quality is judged in pieces of this length
 BIN_S = 10           # s, heart rate is averaged over this before lowest and highest are taken
@@ -43,13 +53,18 @@ EVENTS_PER_KIND = 150
 BEAT_SPAN = (-0.30, 0.50)  # s around the R peak shown in the average beat
 
 
+PACED_TOL = 0.015    # a beat distance this close to the lower rate interval counts as paced
+OVER_LOWER = 1.10    # a distance this much longer than the lower rate interval: longer than the device allows
+
+
 def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None = None,
-            start_time: str | None = None) -> dict:
+            start_time: str | None = None, pacemaker: dict | None = None) -> dict:
     """raw       1D array of the ECG channel, one value per recorded sample
     segments   where each run of consecutive samples starts: [{"index": 0, "t": 1711.2}, ...]
                index is the position in raw, t the clock time in seconds. Between two
                segments samples were lost. Left out: one run without gaps.
     start_time ISO time of the first sample, for the hours of the day in `hourly`
+    pacemaker  the pacemaker profile (ecg/pacing.py) when the recording was made, or None
     """
     cfg = replace(cfg or EcgConfig(), channel=1)   # raw holds the ECG channel only
     total = len(raw)
@@ -105,7 +120,9 @@ def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None 
         "beats": int(len(pos)), "notes": [],
         "heart_rate": None, "rhythm": None, "hrv": None, "trend": None, "tachogram": None,
         "poincare": None, "average_beat": None, "hourly": [],
-        "events": {"counts": {"pause": 0, "early": 0, "fast": 0, "slow": 0}, "list": [], "truncated": False},
+        "events": {"counts": {"pause": 0, "early": 0, "fast": 0, "slow": 0, "over_lower_rate": 0},
+                   "list": [], "truncated": False},
+        "pacing": None,
     }
     if len(pos) < 10:
         report["notes"].append("Too few heartbeats were found to analyse this recording. "
@@ -140,6 +157,22 @@ def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None 
     # ---- 5. rhythm and HRV
     report["rhythm"] = {"normal_pct": _num(100 * normal.sum() / max(1, usable.sum()), 1),
                         "irregular_beats": int((usable & ~normal).sum())}
+    paced = pacemaker is not None and pacemaker.get("has_pacemaker") is True
+    lri, regular = None, normal   # regular: for the average beat, paced or not
+    if paced:
+        report["pacing"] = _pacing(pacemaker, rr, counted)
+        lri = report["pacing"]["lower_rate_interval_s"]
+        if lri:
+            at_lower = counted & (np.abs(rr - lri) <= PACED_TOL * lri)
+            own = normal & ~at_lower
+            if report["pacing"]["paced_pct"] > 50 or own.sum() < 100:
+                normal = np.zeros_like(normal)
+                report["pacing"]["hrv_note"] = ("Not meaningful while the pacemaker sets the rhythm: paced beats come "
+                                                "at the device's interval.")
+            else:
+                normal = own
+                report["pacing"]["hrv_note"] = ("From your own beats only: beats at the lower rate interval are taken "
+                                                "as paced and left out.")
     hrv = time_domain(rr, normal)
     if hrv:
         hrv = {k: (v if k == "n" else _num(v, 1)) for k, v in hrv.items()}
@@ -158,11 +191,16 @@ def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None 
     events = []
     for i in np.flatnonzero(usable & (rr >= cfg.pause_s) & (rr <= 10.0)):
         events.append({"type": "pause", "t_s": _num(t[i], 2), "duration_s": _num(rr[i], 2), "value": _num(rr[i], 2)})
+    if lri:
+        for i in np.flatnonzero(usable & (rr > OVER_LOWER * lri) & (rr < cfg.pause_s) & (rr <= 10.0)):
+            events.append({"type": "over_lower_rate", "t_s": _num(t[i], 2), "duration_s": _num(rr[i], 2),
+                           "value": _num(rr[i], 2)})
     early = counted[:-1] & counted[1:] & (rr[:-1] < EARLY * usual[:-1]) & (rr[1:] > LATE * usual[:-1])
     for i in np.flatnonzero(early):
         events.append({"type": "early", "t_s": _num(end[i], 2), "duration_s": None,
                        "value": _num(100 * rr[i] / usual[i], 0)})
-    events += _episodes(hr_bin, cfg.fast_bpm, "fast") + _episodes(hr_bin, cfg.slow_bpm, "slow")
+    slow = cfg.slow_bpm if not lri else min(cfg.slow_bpm, 60.0 / lri - 3)   # at the lower rate is the device's setting
+    events += _episodes(hr_bin, cfg.fast_bpm, "fast") + _episodes(hr_bin, slow, "slow")
     events.sort(key=lambda e: e["t_s"])
     counts = report["events"]["counts"]
     listed = []
@@ -175,7 +213,7 @@ def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None 
     # ---- 7. the rest
     report["hourly"] = _hourly(start_time, elapsed_s, segments, seg_index, seg_time, fs, bad, win,
                                t, end, rr, counted, normal, hr_bin, events)
-    report["average_beat"] = _average_beat(raw, fs, pipeline, pos, seg_of, seg_index, normal)
+    report["average_beat"] = _average_beat(raw, fs, pipeline, pos, seg_of, seg_index, regular)
     if report["duration"]["usable_pct"] is not None and report["duration"]["usable_pct"] < 80:
         report["notes"].append("A large part of the recording is too noisy or too flat to use. "
                                "The numbers describe the rest.")
@@ -183,6 +221,27 @@ def analyze(raw, fs: float, cfg: EcgConfig | None = None, segments: list | None 
 
 
 # ---- pieces of the report --------------------------------------------------
+
+def _pacing(profile: dict, rr, counted) -> dict:
+    """The lower rate (from the profile, else from the recording's rate floor), and how many
+    beats and how much time sit at it."""
+    out = {"profile": profile, "lower_rate": profile.get("lower_rate"), "lower_rate_from": "profile",
+           "lower_rate_interval_s": None, "paced_pct": None, "time_at_lower_rate_s": None,
+           "time_at_lower_rate_pct": None, "hrv_note": None}
+    if out["lower_rate"] is None:
+        floor = rate_floor(rr[counted])
+        if floor and floor["even"]:
+            out.update(lower_rate=floor["rate"], lower_rate_from="recording")
+    if not out["lower_rate"] or not counted.any():
+        out["lower_rate_from"] = None
+        return out
+    lri = 60.0 / out["lower_rate"]
+    at = counted & (np.abs(rr - lri) <= PACED_TOL * lri)
+    seconds = float(rr[at].sum())
+    out.update(lower_rate_interval_s=round(lri, 3), paced_pct=_num(100 * at.sum() / counted.sum(), 1),
+               time_at_lower_rate_s=_num(seconds, 0), time_at_lower_rate_pct=_num(100 * seconds / rr[counted].sum(), 1))
+    return out
+
 
 def segment_times(segments, fs) -> np.ndarray:
     """When each run starts, in seconds since the first sample. Uses the clock times if

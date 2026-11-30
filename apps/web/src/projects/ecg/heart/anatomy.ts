@@ -44,6 +44,19 @@ const ANTERIOR_GROOVE = 1.3;      // between the ventricles, in front
 const POSTERIOR_GROOVE = -2.15;
 const SINUS = new THREE.Vector3(-0.32, 1.08, 0.15);   // the sinus node, where the SVC meets the right atrium
 
+/** Where a pacing lead's tip sits, in the heart's own frame. */
+export type LeadSite = "lbb" | "his" | "rv" | "biv" | "septum";
+const LEAD_TIP: Record<LeadSite, THREE.Vector3> = {
+  rv: new THREE.Vector3(-0.3, -0.72, 0.38),      // tip of the right ventricle, near the apex
+  septum: new THREE.Vector3(-0.08, 0.15, 0.32),  // the right side of the septum, below the valve
+  lbb: new THREE.Vector3(-0.08, 0.15, 0.32),
+  his: new THREE.Vector3(-0.15, 0.62, 0.3),      // just below the tricuspid valve, at the His bundle
+  biv: new THREE.Vector3(-0.3, -0.72, 0.38),
+};
+const LV_LATERAL = new THREE.Vector3(0.62, -0.15, -0.1);   // the second lead of a biventricular device
+// The lead runs in through the superior vena cava and the right atrium
+const LEAD_ENTRY = [new THREE.Vector3(-0.32, 1.75, 0.12), new THREE.Vector3(-0.36, 1.1, 0.2), new THREE.Vector3(-0.42, 0.75, 0.32)];
+
 /** The rotation from the heart's frame into the body as three.js shows it (x left, y up, z front). */
 export function heartToBody(): THREE.Euler {
   // The apex points to the left, to the feet and to the front: tip it forward, then turn it left.
@@ -167,6 +180,12 @@ export type HeartModel = {
   /** Resolves once the mesh and its textures are in the group. */
   ready: Promise<void>;
   update(state: HeartState): void;
+  /**
+   * A pacemaker lead at this site, or none. The activation then starts at its tip: through the
+   * heart's own wiring with His or left bundle pacing (the usual order), slowly through the
+   * muscle and out of step from the tip of the right ventricle.
+   */
+  setPacing(site: LeadSite | null): void;
   dispose(): void;
 };
 
@@ -182,11 +201,14 @@ export function createHeart({ ghost = false } = {}): HeartModel {
   let disposed = false;
   let heart: ReturnType<typeof build> | null = null;
   let last: HeartState = { ...RESTING };
+  let site: LeadSite | null = null;
+  let lead: THREE.Mesh | null = null;
 
   const ready = loadModel().then((data) => {
     if (disposed) return;
     heart = build(data, ghost);
     inner.add(heart.mesh);
+    heart.setOrder(site);
     heart.update(last);
   });
   ready.catch((e) => console.error("The heart model did not load:", e));
@@ -197,6 +219,32 @@ export function createHeart({ ghost = false } = {}): HeartModel {
     update(state) {
       last = state;
       heart?.update(state);
+    },
+    setPacing(next) {
+      if (next === site) return;
+      site = next;
+      heart?.setOrder(site);
+      if (lead) {
+        inner.remove(lead);
+        lead.geometry.dispose();
+        (lead.material as THREE.Material).dispose();
+        lead = null;
+      }
+      if (site && !ghost) {
+        const tips = site === "biv" ? [LEAD_TIP.rv, LV_LATERAL] : [LEAD_TIP[site]];
+        const group = new THREE.Group();
+        const material = new THREE.MeshStandardMaterial({ color: 0xd9dde6, roughness: 0.35, metalness: 0.6 });
+        for (const tip of tips) {
+          const curve = new THREE.CatmullRomCurve3([...LEAD_ENTRY, tip.clone().multiplyScalar(0.97)]);
+          group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.018, 8, false), material));
+          const ball = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), material);
+          ball.position.copy(tip);
+          group.add(ball);
+        }
+        lead = group as unknown as THREE.Mesh;
+        inner.add(group);
+      }
+      heart?.update(last);
     },
     dispose() {
       disposed = true;
@@ -247,6 +295,25 @@ function build(data: ModelData, ghost: boolean) {
     atrialMass += wA[i];
   }
   atrialCentre.divideScalar(Math.max(atrialMass, 1e-6));
+  const ownOrder = orderV.slice();
+
+  /** The activation order of the ventricles: the heart's own, or from a pacing lead's tip. */
+  function setOrder(site: LeadSite | null) {
+    if (!site || site === "his" || site === "lbb" || site === "septum") {
+      orderV.set(ownOrder);   // through the heart's own wiring: the usual, fast order
+      return;
+    }
+    const tips = site === "biv" ? [LEAD_TIP.rv, LV_LATERAL] : [LEAD_TIP[site]];
+    let far = 1e-6;
+    const d = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      p.fromArray(rest, i * 3);
+      d[i] = Math.min(...tips.map((t) => p.distanceTo(t)));
+      if (wV[i] > 0.5) far = Math.max(far, d[i]);
+    }
+    // muscle to muscle, cell by cell: a wave spreading from the tip, the far wall last
+    for (let i = 0; i < n; i++) orderV[i] = Math.min(1, d[i] / far);
+  }
 
   // --- Normals while moving: the model's own normals, turned by how the smooth surface turns ---
   // Vertices split at UV seams share one smooth normal, so the seams stay closed.
@@ -355,5 +422,5 @@ function build(data: ModelData, ghost: boolean) {
     glow.needsUpdate = true;
   }
 
-  return { mesh, update };
+  return { mesh, update, setOrder };
 }

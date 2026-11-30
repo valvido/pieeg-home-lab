@@ -55,7 +55,18 @@ the page is closed. Their results are kept in recordings/ecg/checks/history.json
     hub                              # Pi on tina.local
     hub --pieeg-host localhost       # together with pieeg-simulate --signal ecg
 
-GET /status tells whether the Pi is connected and what the stream client logged.
+GET /status tells whether the Pi is connected and what the stream client logged, the
+pacing context of the monitor (pacing: is the rhythm paced, what kind, lower rate, ...) and
+the lead off check (lead_off: whether the ADS1299's lead off detection is on, if the server
+reports its registers; with a pacemaker it must be off).
+
+The pacemaker profile, what the person said about their device, is kept in
+recordings/ecg/pacemaker.json, next to the guided test history. One profile, as there is one
+baseline. What the person enters wins over what the ECG suggests (ecg/pacing.py):
+
+    GET    /pacemaker                {"profile": {...} | null, "pacing": {...}}
+    PUT    /pacemaker                {"has_pacemaker": true, "lower_rate": 60, "mode": "VVI", ...}
+    DELETE /pacemaker
 
 Recordings (sessions.py): the dashboard starts a recording with POST /sessions, the hub
 writes every channel, unfiltered, to recordings/ecg/ and analyses the ECG channel:
@@ -83,13 +94,14 @@ from pathlib import Path
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from biosignal import Bandpass, Chain, Chunk, Notch
-from ecg import EcgConfig, EcgPipeline, LiveHeart, load_config
+from ecg import EcgConfig, EcgPipeline, LiveHeart, load_config, pacing
 from ecg.leads import LEADS, twelve_leads
+from ecg.live import with_pacing
 from ecg.monitor import Monitor
 from ecg.protocols import KINDS as TEST_KINDS
 from hub.sessions import KINDS, Sessions
@@ -124,10 +136,11 @@ class History:
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(result) + "\n")
 
-    def baseline(self, now: datetime) -> dict | None:
-        """The last good resting check, if it is recent enough to stand for today."""
+    def baseline(self, now: datetime, profile: dict | None = None) -> dict | None:
+        """The last good resting check, if it is recent enough to stand for today. With a
+        pacemaker profile that is newer than the check, it is marked before_profile."""
         for r in reversed(self.all()):
-            if r.get("kind") != "resting" or not r.get("ok"):
+            if r.get("kind") != "resting" or not r.get("ok") or r.get("rmssd_ms") is None:
                 continue
             try:
                 at = datetime.fromisoformat(r["at"])
@@ -137,8 +150,62 @@ class History:
                 return None
             keys = ("hr", "rmssd_ms", "sdnn_ms", "ln_rmssd", "ln_rmssd_sd", "hr_sd", "breathing", "beats",
                     "share_normal", "posture", "at")
-            return {**{k: r.get(k) for k in keys}, "source": "resting check"}
+            out = {**{k: r.get(k) for k in keys}, "source": "resting check"}
+            if profile and profile.get("has_pacemaker") and str(profile.get("updated_at", "")) > str(r["at"]):
+                out["before_profile"] = True
+            return out
         return None
+
+
+class PacemakerStore:
+    """The one pacemaker profile, as a small JSON file."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def get(self) -> dict | None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return data if isinstance(data, dict) and "has_pacemaker" in data else None
+
+    def put(self, profile: dict) -> dict:
+        profile = {**profile, "updated_at": datetime.now().isoformat(timespec="seconds")}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+        return profile
+
+    def delete(self):
+        self.path.unlink(missing_ok=True)
+
+
+# The ADS1299 registers of lead off detection: any of these set sends a test current
+LEAD_OFF = ("LOFF_SENSP", "LOFF_SENSN")
+CONFIG4_LOFF = 0x02   # PD_LOFF_COMP: the lead off comparators are on
+
+
+def lead_off_state(registers: dict | None, profile: dict | None) -> dict:
+    """Whether lead off detection is on, from the registers the server reported."""
+    paced = bool(profile and profile.get("has_pacemaker"))
+    if not registers:
+        return {"known": False, "on": None, "warning": None, "registers": None}
+
+    def value(key):
+        v = registers.get(key, 0)
+        try:
+            return int(v, 0) if isinstance(v, str) else int(v)
+        except (TypeError, ValueError):
+            return 0
+    on = any(value(k) for k in LEAD_OFF) or bool(value("CONFIG4") & CONFIG4_LOFF)
+    warning = None
+    if on and paced:
+        warning = ("Lead off detection is ON in the ADS1299. It sends a test current through the electrodes, in the "
+                   "band a pacemaker listens to. Take the stickers off and switch it off (LOFF_SENSP, LOFF_SENSN and "
+                   "CONFIG4 to 0x00) before recording. See docs/safety.md, Pacemakers and ICDs.")
+    return {"known": True, "on": on, "warning": warning, "registers": registers}
 
 
 class AllChannels:
@@ -205,12 +272,13 @@ class NewSession(BaseModel):
 def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
                ecg_config: EcgConfig | None = None, recordings: str | Path = "recordings/ecg") -> FastAPI:
     cfg = ecg_config or EcgConfig()
-    stream = EEGStream(pieeg_host, pieeg_port, raw=True)
+    stream = EEGStream(pieeg_host, pieeg_port, raw=True, ask_registers=True)
     clients: set[WebSocket] = set()            # /stream/ecg
     channel_clients: set[WebSocket] = set()    # /stream/channels
     monitor_clients: set[WebSocket] = set()    # /stream/monitor
     sessions = Sessions(Path(recordings), cfg)
     history = History(Path(recordings) / "checks" / "history.jsonl")
+    pacemaker = PacemakerStore(Path(recordings) / "pacemaker.json")
     state = {"pipeline": None, "heart": None, "channels": None, "monitor": None, "error": None,
              "stats_n": 0, "check_n": 0, "summary_n": 0, "report_n": None}
 
@@ -242,7 +310,9 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
 
     def get_monitor() -> Monitor:
         if state["monitor"] is None:
-            state["monitor"] = Monitor(cfg, sample_rate(), baseline=history.baseline(datetime.now()))
+            profile = pacemaker.get()
+            state["monitor"] = Monitor(cfg, sample_rate(), baseline=history.baseline(datetime.now(), profile),
+                                       profile=profile)
         return state["monitor"]
 
     def monitor_message(chunk: Chunk) -> str | None:
@@ -257,6 +327,7 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
         if not 0 <= now_n - state["summary_n"] < monitor.fs:   # once per second
             state["summary_n"] = now_n
             message["summary"] = monitor.tick(now_n)
+            state["hrv"] = message["summary"]["hrv"]
             for result in monitor.finished:
                 result["at"] = datetime.now().isoformat(timespec="seconds")
                 history.add(result)
@@ -285,7 +356,9 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
         now_n = int(r.n[-1])
         if not 0 <= now_n - state["stats_n"] < pipeline.fs:   # once per second
             state["stats_n"] = now_n
-            message["stats"] = heart.summary(now_n)
+            monitor = state["monitor"]
+            message["stats"] = with_pacing(heart.summary(now_n), monitor.pacing_summary() if monitor else None,
+                                           state.get("hrv"))
         return json.dumps(message)
 
     def channels_message(channels: AllChannels, chunk: Chunk) -> str | None:
@@ -341,7 +414,38 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
                 "server": dict(stream.server_info), "last_error": stream.last_error,
                 "error": str(error) if error else None,
                 "events": stream.events[-20:], "dashboards": len(clients) + len(channel_clients) + len(monitor_clients),
-                "ecg": asdict(cfg), "recording": sessions.active.id if sessions.active else None}
+                "ecg": asdict(cfg), "recording": sessions.active.id if sessions.active else None,
+                "pacing": pacing_now(), "lead_off": lead_off_state(stream.registers, pacemaker.get())}
+
+    def pacing_now() -> dict:
+        if state["monitor"] is not None:
+            return state["monitor"].pacing_summary()
+        return pacing.context(None, pacemaker.get())
+
+    @app.get("/pacemaker")
+    def get_pacemaker():
+        return {"profile": pacemaker.get(), "pacing": pacing_now()}
+
+    # async: the monitor is changed between two batches of the pump, never during one
+    @app.put("/pacemaker")
+    async def put_pacemaker(body: dict = Body(...)):
+        try:
+            profile = pacemaker.put(pacing.clean_profile(body))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        monitor = state["monitor"]
+        if monitor is not None:
+            monitor.set_profile(profile)
+            if profile["has_pacemaker"] and monitor.baseline:
+                monitor.baseline["before_profile"] = True
+        return {"profile": profile, "pacing": pacing_now()}
+
+    @app.delete("/pacemaker")
+    async def delete_pacemaker():
+        pacemaker.delete()
+        if state["monitor"] is not None:
+            state["monitor"].set_profile(None)
+        return {"profile": None, "pacing": pacing_now()}
 
     def known(session_id: str) -> dict:
         meta = sessions.meta(session_id)
@@ -367,7 +471,7 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
             raise HTTPException(409, f"The PiEEG is not connected ({stream.url}), there is nothing to record.")
         electrodes = {str(k)[:10]: str(v)[:60] for k, v in (new.electrodes or {}).items()} or None
         return sessions.start(new.kind, new.label.strip()[:60], seconds, sample_rate(), stream.url,
-                              electrodes).meta
+                              electrodes, pacemaker.get()).meta
 
     @app.get("/sessions/{session_id}")
     def get_session(session_id: str):

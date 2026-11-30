@@ -1,10 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
-import { RESTING, createHeart, type HeartState } from "./anatomy";
+import { RESTING, createHeart, type HeartState, type LeadSite } from "./anatomy";
 import { createStage, type Stage } from "./stage";
 import { PlayToggle, SLOWER, StatusBar, type PlayMode } from "./StatusBar";
-import { useLiveVcg } from "./useLiveVcg";
-import { phaseAt, phaseOf, replayAt, replayLoop, type LiveVcg, type Phase, type Template } from "./vcg";
+import { pacedGroup, useLiveVcg } from "./useLiveVcg";
+import { atrialContraction, phaseAt, phaseOf, replayAt, replayLoop, type LiveVcg, type Phase, type Template } from "./vcg";
+import type { Pacing } from "../monitor/types";
+
+/**
+ * With a pacemaker the atria and the ventricles may keep different time:
+ *   independent  the atria on their own clock, at the atrial rate the Monitor found
+ *   af           the atria fibrillate: no squeeze, a restless glow
+ *   tracked      the ventricles follow each P wave after the AV delay (as in the average beat)
+ */
+type AtrialClock = { mode: "own" | "independent" | "af"; period: number };
+
+function atrialClock(p: Pacing | null | undefined): AtrialClock {
+  if (p?.paced && p.av === "af") return { mode: "af", period: 0 };
+  if (p?.paced && p.av === "independent" && p.atrial_rate) return { mode: "independent", period: 60 / p.atrial_rate };
+  return { mode: "own", period: 0 };
+}
+
+const P_WAVE_S = 0.1;   // how long the P wave takes over the atria, for the separate clock
 
 /**
  * ECG · Heart: a heart that beats in time with the recording. When each beat starts, and
@@ -48,12 +65,19 @@ export function HeartPage() {
   const stage = useRef<Stage | null>(null);
   const [mode, setMode] = useState<PlayMode>("live");
   const [lightOn, setLightOn] = useState(true);
-  const settings = useRef({ mode, lightOn });
-  settings.current = { mode, lightOn };
+  const pacing = status?.pacing ?? null;
+  const clock = atrialClock(pacing);
+  const site = (pacing?.paced ? pacing.site : null) as LeadSite | null;
+  const settings = useRef({ mode, lightOn, clock, pacing });
+  settings.current = { mode, lightOn, clock, pacing };
+  const heartRef = useRef<ReturnType<typeof createHeart> | null>(null);
+  useEffect(() => { heartRef.current?.setPacing(site); }, [site]);
 
   useEffect(() => {
     const el = box.current!;
     const heart = createHeart();
+    heartRef.current = heart;
+    heart.setPacing((settings.current.pacing?.paced ? settings.current.pacing.site : null) as LeadSite | null);
     const state: HeartState = { ...RESTING };
     let lastCaption = "", lastElectrical = "";
 
@@ -68,7 +92,7 @@ export function HeartPage() {
       } else {
         const n = live.playhead(time);
         if (n !== null) phase = phaseAt(live, n);
-        drawStrip(strip.current, live, n);
+        drawStrip(strip.current, live, n, settings.current.clock, settings.current.pacing);
       }
       if (t && settings.current.mode === "slow") drawBeat(strip.current, t, rel);
 
@@ -77,6 +101,15 @@ export function HeartPage() {
         state.ventricles = phase.ventricles;
         const light = settings.current.lightOn;
         state.pFront = light ? phase.pFront : -1;
+        const c = settings.current.clock;
+        if (c.mode === "independent") {   // the atria keep their own time
+          const sinceP = ((time / 1000) % c.period);
+          state.atria = atrialContraction(sinceP - P_WAVE_S / 2);
+          state.pFront = light ? sinceP / P_WAVE_S : -1;
+        } else if (c.mode === "af") {      // no squeeze, a wave that never finishes
+          state.atria = 0;
+          state.pFront = light ? 0.2 + 0.25 * (1 + Math.sin(time / 1000 * 2 * Math.PI * 6)) : -1;
+        }
         state.qrsFront = light ? phase.qrsFront : -1;
         state.tFront = light ? phase.tFront : -1;
       } else {
@@ -114,6 +147,7 @@ export function HeartPage() {
     stage.current = s;
     return () => {
       stage.current = null;
+      heartRef.current = null;
       heart.dispose();
       s.dispose();
     };
@@ -153,7 +187,8 @@ export function HeartPage() {
             <input type="checkbox" checked={lightOn} onChange={(e) => setLightOn(e.target.checked)} />
             Show the electrical wave on the heart
           </label>
-          <Timing t={t} />
+          {pacing?.paced && <PacingNote pacing={pacing} />}
+          <Timing t={t} paced={!!pacing?.paced} />
           <p className="muted heart3d-small">
             Timing as in a textbook: the atria contract in the 200 ms after the P wave, the ventricles from
             40 ms after the R peak until the end of the T wave, then they relax. The activation order (septum
@@ -165,8 +200,24 @@ export function HeartPage() {
   );
 }
 
+function PacingNote({ pacing }: { pacing: Pacing }) {
+  const where = { lbb: "the left bundle branch area", his: "the His bundle", rv: "the tip of the right ventricle",
+    biv: "both ventricles", septum: "the septum" }[pacing.site ?? "septum"];
+  const fast = pacing.site === "lbb" || pacing.site === "his" || pacing.site === "septum";
+  return (
+    <p className="heart3d-note">
+      <b>With your pacemaker:</b> the lead is drawn at {pacing.site ? where : "an assumed place (enter it under Pacemaker)"}.
+      {" "}{fast ? "From there the activation runs through the heart's own wiring, as fast as in a heart without one."
+        : "From its tip the activation creeps from muscle cell to muscle cell: slower, and the two ventricles out of step."}
+      {" "}{pacing.av === "independent" ? `The atria keep their own time (${pacing.atrial_rate?.toFixed(0) ?? "?"}/min), apart from the ventricles.`
+        : pacing.av === "af" ? "The atria fibrillate: they flicker instead of squeezing."
+        : pacing.av === "fixed" ? `The ventricles follow each P wave after ${pacing.av_delay_ms?.toFixed(0) ?? "the AV"} ms.` : ""}
+    </p>
+  );
+}
+
 /** The intervals of the average beat, in ms. */
-function Timing({ t }: { t: Template | null }) {
+function Timing({ t, paced = false }: { t: Template | null; paced?: boolean }) {
   if (!t) return <p className="muted">The intervals appear after the first beats.</p>;
   const ms = (s: number) => `${Math.round(s * 1000)} ms`;
   const qt = t.tEnd - t.qrsOn;
@@ -174,8 +225,7 @@ function Timing({ t }: { t: Template | null }) {
     <dl className="heart3d-measures">
       <dt>Heart rate</dt>
       <dd>{Math.round(60 / t.rr)} /min</dd>
-      <dt>PR interval</dt>
-      <dd>{ms(t.qrsOn - t.pOn)}</dd>
+      {!paced && <><dt>PR interval</dt><dd>{ms(t.qrsOn - t.pOn)}</dd></>}
       <dt>QRS</dt>
       <dd>{ms(t.qrsOff - t.qrsOn)}</dd>
       <dt>QT</dt>
@@ -203,8 +253,10 @@ function prepare(canvas: HTMLCanvasElement | null) {
   return { ctx, w, h };
 }
 
-/** Bands, a line and the playhead. xs in s on the strip, from 0 to STRIP_S. */
-function paint(canvas: HTMLCanvasElement | null, xs: number[], ys: number[], bands: Bands, at: number, unit: number) {
+type Marks = { x: number; text: string; color: string }[];
+
+/** Bands, a line, marks above it and the playhead. xs in s on the strip, from 0 to STRIP_S. */
+function paint(canvas: HTMLCanvasElement | null, xs: number[], ys: number[], bands: Bands, at: number, unit: number, marks: Marks = []) {
   const c = prepare(canvas);
   if (!c) return;
   const { ctx, w, h } = c;
@@ -236,6 +288,13 @@ function paint(canvas: HTMLCanvasElement | null, xs: number[], ys: number[], ban
   ctx.fillStyle = "#c9c6d8";
   ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
   ctx.fillText("Lead II", 8, 16);
+  ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  for (const m of marks) {
+    ctx.fillStyle = m.color;
+    ctx.fillText(m.text, px(m.x), 30);
+  }
+  ctx.textAlign = "left";
 }
 
 function bandsOf(t: Template, r: number): Bands {
@@ -246,8 +305,9 @@ function bandsOf(t: Template, r: number): Bands {
   ];
 }
 
-/** Live: the last STRIP_S of lead II, the moment shown AHEAD_S before its right edge. */
-function drawStrip(canvas: HTMLCanvasElement | null, live: LiveVcg, n: number | null) {
+/** Live: the last STRIP_S of lead II, the moment shown AHEAD_S before its right edge. With a
+ * pacemaker the beats are marked (V paced, N own) and, on a separate clock, the P waves. */
+function drawStrip(canvas: HTMLCanvasElement | null, live: LiveVcg, n: number | null, clock?: AtrialClock, pacing?: Pacing | null) {
   if (n === null || !live.ii.length) { prepare(canvas); return; }
   const fs = live.fs;
   const from = n - (STRIP_S - AHEAD_S) * fs;
@@ -262,7 +322,25 @@ function drawStrip(canvas: HTMLCanvasElement | null, live: LiveVcg, n: number | 
   }
   const t = live.template;
   const bands = t ? live.beats.flatMap((r) => bandsOf(t, (r - from) / fs)) : [];
-  paint(canvas, xs, ys, bands, STRIP_S - AHEAD_S, unit);
+  const marks: Marks = [];
+  if (pacing?.paced) {
+    const paced = pacedGroup(live.groups, pacing);
+    for (const r of live.beats) {
+      const g = live.groupOf.get(r);
+      if (g === undefined) continue;
+      marks.push(g === paced ? { x: (r - from) / fs, text: "V paced", color: "#ff5a5f" } : { x: (r - from) / fs, text: "own", color: "#7fa7ff" });
+    }
+    if (clock?.mode === "independent") {
+      // the atrial clock, shown at the same moments the heart above uses
+      const nowS = performance.now() / 1000;
+      const shownAt = STRIP_S - AHEAD_S;
+      for (let k = -8; k <= 2; k++) {
+        const x = shownAt - (nowS % clock.period) + k * clock.period + P_WAVE_S / 2;
+        if (x >= 0 && x <= STRIP_S) marks.push({ x, text: "P", color: "#f2b544" });
+      }
+    }
+  }
+  paint(canvas, xs, ys, bands, STRIP_S - AHEAD_S, unit, marks);
 }
 
 /** Slowed: the average beat across the strip, the playhead moving through it. */

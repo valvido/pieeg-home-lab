@@ -203,7 +203,7 @@ def test_analysis_of_a_resting_recording():
                                   "unusable_s": 0.0, "usable_pct": 100.0}
     assert report["heart_rate"]["mean"] == pytest.approx(60 / np.diff(beats).mean(), abs=0.2)
     assert 300 <= report["heart_rate"]["max_at_s"] < 360 and report["heart_rate"]["max"] > 100
-    assert report["events"]["counts"] == {"pause": 1, "early": 3, "fast": 1, "slow": 0}
+    assert report["events"]["counts"] == {"pause": 1, "early": 3, "fast": 1, "slow": 0, "over_lower_rate": 0}
     by_kind = {e["type"]: e for e in report["events"]["list"]}
     assert by_kind["pause"]["t_s"] == pytest.approx(500.5, abs=1) and by_kind["pause"]["duration_s"] == pytest.approx(2.4, abs=0.02)
     assert by_kind["fast"]["t_s"] == 300 and by_kind["fast"]["duration_s"] == 60
@@ -232,7 +232,7 @@ def test_analysis_of_a_long_recording_with_a_gap_and_noise():
     assert report["duration"]["recorded_s"] == 5400 and report["duration"]["missing_s"] == 600
     assert 60 <= report["duration"]["unusable_s"] <= 75
     assert report["heart_rate"]["mean"] == pytest.approx(75, abs=0.2)
-    assert report["events"]["counts"] == {"pause": 0, "early": 0, "fast": 0, "slow": 0}   # not the gap, not the noise
+    assert report["events"]["counts"] == {"pause": 0, "early": 0, "fast": 0, "slow": 0, "over_lower_rate": 0}   # not the gap, not the noise
     assert report["trend"]["bin_s"] == 60 and report["tachogram"] is None
     assert report["hrv"]["sdann_ms"] is not None and report["hrv"]["frequency"] is None
     assert [(h["label"], h["recorded_min"]) for h in report["hourly"]] == [("08:00", 30.0), ("09:00", 30.0), ("10:00", 30.0)]

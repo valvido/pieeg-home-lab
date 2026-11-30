@@ -25,11 +25,26 @@ of each on some channels, as with stickers that sit less well. The heart rate ri
 and falls with the breath. ecg_beat_times() returns where the R peaks are, so a beat
 detector can be scored against the truth.
 
+With --signal ecg-paced the heart has a pacemaker (paced.py): choose how the atria and the
+ventricles relate (--av independent | tracked | af), the lower rate, rate response, the
+atrial rate, where the lead paces (--site lbb | his | rv, which sets the shape of the QRS),
+how many beats are the person's own or fusion beats, and pacing spikes. --signal ecg-block
+is the control case: a complete AV block without a pacemaker, a slow escape rhythm of about
+35 per minute with the P waves drifting through it.
+
+    pieeg-simulate --signal ecg-paced --av independent --lower-rate 60 --site rv
+
 Test hooks, used by tests/: {"cmd": "sim_outage", "seconds": 4} stops all traffic like a
 WiFi drop, {"cmd": "sim_restart"} closes every connection and resets the server like
 a restart of the pieeg-server service, {"cmd": "sim_board", "present": false} behaves like
 the real server without a PiEEG-8: welcome message, but no samples, and a noise test
 that reports "Device OK" with zero samples.
+
+{"cmd": "read_registers"} answers {"registers": {"LOFF_SENSP": 0, "LOFF_SENSN": 0,
+"CONFIG4": 0, ...}}, the lead off registers as this kit's PiEEG Server writes them (all off).
+{"cmd": "sim_leadoff", "on": true} pretends lead off detection was switched on, for the
+hub's warning. The PiEEG Server version this kit installs is not known to answer
+read_registers; the hub then says it could not read them.
 """
 
 import argparse
@@ -145,6 +160,7 @@ def make_ecg_sample(n: int, rng: random.Random):
 
 
 SIGNALS = {"eeg": make_sample, "ecg": make_ecg_sample}
+PACED_SIGNALS = ("ecg-paced", "ecg-block")   # made by paced.PacedSignal, with options
 
 
 class LiveFilter:
@@ -159,9 +175,21 @@ class LiveFilter:
         return y[0]
 
 
+def sample_maker(signal_kind: str, options: dict | None = None):
+    """The function (n, rng) -> 8 channel values for a signal kind."""
+    if signal_kind in PACED_SIGNALS:
+        from pieeg_io.paced import PacedSignal
+        options = dict(options or {})
+        if signal_kind == "ecg-block":
+            options["av"] = "block"
+        return PacedSignal(FS, **options)
+    return SIGNALS[signal_kind]
+
+
 class FakeServer:
-    def __init__(self, signal_kind: str = "eeg"):
-        self.make_sample = SIGNALS[signal_kind]
+    def __init__(self, signal_kind: str = "eeg", options: dict | None = None):
+        self.make_sample = sample_maker(signal_kind, options)
+        self.lead_off = False
         self.clients = set()
         self.rng = random.Random(1)
         self.n = 0
@@ -234,8 +262,19 @@ class FakeServer:
                     await c.close(1012, "simulated restart")
             elif cmd == "sim_board":
                 self.board = bool(msg.get("present", True))
+            elif cmd == "read_registers":
+                await ws.send(json.dumps({"registers": self.registers()}))
+            elif cmd == "sim_leadoff":
+                self.lead_off = bool(msg.get("on", True))
         except (TypeError, ValueError):
             pass
+
+    def registers(self) -> dict:
+        """The ADS1299 registers that matter with a pacemaker, as numbers."""
+        on = self.lead_off
+        return {"LOFF": 0x02 if on else 0x00, "LOFF_SENSP": 0xFF if on else 0x00,
+                "LOFF_SENSN": 0xFF if on else 0x00, "CONFIG4": 0x02 if on else 0x00,
+                "BIAS_SENSP": 0x00, "BIAS_SENSN": 0x00}
 
     async def noise_test(self, ws, msg):
         duration = min(max(float(msg.get("duration", 3)), 1), 10)
@@ -283,8 +322,8 @@ class FakeServer:
                     self.clients.discard(c)
 
 
-async def main(port: int, host: str, signal_kind: str = "eeg"):
-    server = FakeServer(signal_kind)
+async def main(port: int, host: str, signal_kind: str = "eeg", options: dict | None = None):
+    server = FakeServer(signal_kind, options)
     async with websockets.serve(server.handler, host, port):
         print(f"Simulated PiEEG ({signal_kind}) streaming on ws://{host}:{port}  (Ctrl+C to stop)", flush=True)
         await server.produce()
@@ -294,11 +333,30 @@ def cli():
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=1616)
     p.add_argument("--bind", default="127.0.0.1", help="use 0.0.0.0 to reach it from other devices")
-    p.add_argument("--signal", choices=sorted(SIGNALS), default="eeg",
-                   help="eeg: alpha and blinks (default). ecg: a 12 lead heartbeat on all 8 channels")
+    p.add_argument("--signal", choices=sorted(SIGNALS) + list(PACED_SIGNALS), default="eeg",
+                   help="eeg: alpha and blinks (default). ecg: a 12 lead heartbeat on all 8 channels. "
+                        "ecg-paced: the same heart with a pacemaker. ecg-block: complete AV block, no pacemaker")
+    paced = p.add_argument_group("with --signal ecg-paced")
+    paced.add_argument("--av", choices=("independent", "tracked", "af"), default="independent",
+                       help="independent: VVI, the atria beat on their own (default). tracked: the device "
+                            "follows the P waves (VDD/DDD). af: atrial fibrillation with a single chamber device")
+    paced.add_argument("--lower-rate", type=float, default=60.0, help="per minute (default 60)")
+    paced.add_argument("--rate-response", action="store_true", help="the rate rises for 2 minutes in every 10")
+    paced.add_argument("--atrial-rate", type=float, default=75.0, help="per minute (default 75)")
+    paced.add_argument("--av-delay", type=float, default=160.0, help="ms, with --av tracked (default 160)")
+    paced.add_argument("--site", choices=("lbb", "his", "rv"), default="lbb",
+                       help="lbb: left bundle (default), his: His bundle, rv: tip of the right ventricle")
+    paced.add_argument("--own", type=float, default=0.0, help="share of the person's own beats, 0 to 1")
+    paced.add_argument("--fusion", type=float, default=0.0, help="share of fusion beats, 0 to 1")
+    paced.add_argument("--spikes", action="store_true", help="draw the pacing pulse before each paced beat")
     a = p.parse_args()
+    options = None
+    if a.signal in PACED_SIGNALS:
+        options = {"av": a.av, "lower_rate": a.lower_rate, "rate_response": a.rate_response,
+                   "atrial_rate": a.atrial_rate, "av_delay": a.av_delay / 1000, "site": a.site,
+                   "own_share": a.own, "fusion_share": a.fusion, "spikes": a.spikes}
     try:
-        asyncio.run(main(a.port, a.bind, a.signal))
+        asyncio.run(main(a.port, a.bind, a.signal, options))
     except KeyboardInterrupt:
         pass
 

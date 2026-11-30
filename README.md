@@ -84,7 +84,7 @@ What each part does and why it was chosen: **[docs/equipment.md](docs/equipment.
 > **Battery only.** The PiEEG-8 has **no electrical isolation**. While electrodes are on your skin, the Raspberry Pi runs from a **powerbank that is not charging**, and the laptop runs **on battery, charger unplugged**. No wall power, no HDMI and no Ethernet cable anywhere in the setup. [docs/safety.md](docs/safety.md)
 
 > [!WARNING]
-> **Pacemaker or other implanted electronic device?** Don't wear the electrodes without your physician's approval (PiEEG safety rule). You can still do everything as the researcher: [record someone else](docs/recording-someone-else.md) and start with [PiEEG's real example data](docs/missions.md#mission-0-real-data-first).
+> **Pacemaker or ICD?** Used on battery as the [safety rules](docs/safety.md) say, the board sends far less than a microampere through the body, at least a hundred times below anything known to disturb a pacemaker, so ECG and EEG are fine. Read [Pacemakers and ICDs](docs/safety.md#pacemakers-and-icds) once: four things must never happen with an implant (anything on the mains while the stickers are on, lead off detection switched on, magnets near the device, the Pi on the chest). For other implanted electronics, ask that implant's clinic first.
 
 > [!NOTE]
 > PiEEG is a research and education tool, **not a medical device**. Nothing it shows is a diagnosis.
@@ -267,7 +267,7 @@ uv run eeg-live-view --host localhost   # Terminal tab 2 (⌘T)
 | `eeg-spectrum` | [`spectrum.py`](packages/eeg/src/eeg/spectrum.py) | Power spectrum, alpha peak frequency and alpha power |
 | `pieeg-example-data` | [`get_example_data.py`](packages/pieeg-io/src/pieeg_io/get_example_data.py) | Downloads PiEEG's example recordings and converts them |
 | `pieeg-self-test` | [`self_test.py`](packages/pieeg-io/src/pieeg_io/self_test.py) | Board noise test (inputs shorted), PiEEG's official hardware check |
-| `pieeg-simulate` | [`simulate.py`](packages/pieeg-io/src/pieeg_io/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test. `--signal ecg` sends a 12 lead heartbeat on all 8 channels |
+| `pieeg-simulate` | [`simulate.py`](packages/pieeg-io/src/pieeg_io/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test. `--signal ecg` sends a 12 lead heartbeat on all 8 channels, `--signal ecg-paced` the same heart with a pacemaker, `--signal ecg-block` a complete AV block without one |
 | `python missions/mission_1_notch.py` | [`mission_1_notch.py`](missions/mission_1_notch.py) | Mission 1 with automatic PASS/FAIL check |
 
 Stream format, CSV columns and sidecar fields: [docs/how-it-works.md](docs/how-it-works.md#data-formats-in-this-repo).
@@ -339,6 +339,17 @@ The **Monitor** tab (`http://localhost:5173/#/ecg/monitor`) reads everything the
 - **Guided tests**, run in the hub so they continue with the page closed: a 3 minute **resting check** (lying right after waking gives the most meaningful day-to-day HRV trend, and the result becomes the stress baseline), a **stand-up test** (heart rate rise and the 30:15 ratio) and **heart rate recovery** after exercise. Results are kept in `recordings/ecg/checks/history.jsonl`, and the resting checks are drawn over the days.
 
 None of this is a diagnosis. Home stickers move, the torso placement changes the limb leads, and the filters change small waves. With chest pain, fainting or a racing heart that does not stop, call a doctor, not this page. With the simulator the page shows a PR interval of about 210 ms: the simulator draws its P wave that early.
+
+### With a pacemaker
+
+A paced heart reads differently: paced beats come at the device's interval, are wide by nature, and move the ST segment and the T wave by themselves. Read as an ordinary ECG, they would give an HRV near zero, a stress score of "much more activated", a bundle branch block, ST and long QT checks, and every own beat counted as an extra beat. The ECG tabs read them for what they are ([`ecg/pacing.py`](packages/ecg/src/ecg/pacing.py)):
+
+- **Detection.** Over a few minutes the monitor collects the evidence: a rate the heart never goes below and sits on exactly (the lower rate), whether the P waves (found on their own, with every beat's QRS and T taken away) drift through the beats, follow them at a fixed delay, or are missing over a fibrillating baseline, the width and direction of the paced QRS (which says where the lead paces: left bundle, His bundle or the tip of the right ventricle), rate response, and pacing spikes. Timing alone is never enough: some healthy hearts beat very evenly. Every beat gets one more label, **P** (paced) or **F** (fusion: an own beat and a paced one meet).
+- **Your details.** When the ECG looks paced, every ECG tab asks once: *Do you have one?* The **Pacemaker** button in the header opens the form at any time: chambers, lead position, lower and upper rate, rate response, mode, AV delay, the reason, ICD. Everything is optional, and values found in your ECG are filled in and marked *from your ECG*. What you enter wins over what the ECG suggests. It is kept in `recordings/ecg/pacemaker.json` and saved with every recording.
+- **Every number, read for pacing.** HRV and the stress score use your own beats only, and switch off with a note when the pacemaker sets most of the rhythm. Breathing is read from the QRS alone, resonance and the pacer are hidden. The guided tests say when a result is the device's programming (a fixed rate, or rate response) rather than you. The heart rate is judged against your lower rate, and a pause longer than the device allows gets its own note. Wide QRS, axis, Q waves, ST, T and QTc are not judged on paced beats, but still are on your own beats. A new **Pacing** section says how much is paced, how the atria and the ventricles relate, and where the lead paces. The Monitor shows one average beat per kind of beat, the Vector tab one set of loops each, and the Heart tab draws the lead and starts the activation at its tip.
+- **Without a pacemaker**, atria and ventricles that beat independently at a slow rate are the pattern of a complete AV block: a **check** finding that says to see a doctor.
+
+The hub also asks PiEEG Server for the ADS1299's lead off registers and warns if lead off detection is on while a pacemaker profile exists. PiEEG Server 0.49.0 is not known to answer that request; the page then says it could not check. Read [Pacemakers and ICDs](docs/safety.md#pacemakers-and-icds) once: the four never-do things matter more than anything on these pages. Try it with `uv run pieeg-simulate --signal ecg-paced --site rv` (see `--help` for the modes).
 
 ### Recording all channels
 

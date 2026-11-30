@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Home } from "./Home";
 import { PROJECTS } from "./projects";
+import { PacemakerButton, PacemakerNotices } from "./projects/ecg/pacemaker/Pacemaker";
 
 // The start page lists the dashboards (src/projects/index.ts). Each one lives at
 // #/<id> and its further tabs at #/<id>/<tab>, so the address works without any setup
@@ -33,10 +34,14 @@ export function App() {
             {project.tabs?.map((t) => (
               <NavLink key={t.id} href={`#/${project.id}/${t.id}`} current={t === tab}>{t.name}</NavLink>
             ))}
+            {project.id === "ecg" && <PacemakerButton />}
           </nav>
         )}
       </header>
-      <main>{Page ? <Suspense fallback={null}><Page /></Suspense> : <Home />}</main>
+      <main>
+        {project?.id === "ecg" && <PacemakerNotices />}
+        {Page ? <Suspense fallback={null}><Page /></Suspense> : <Home />}
+      </main>
     </>
   );
 }

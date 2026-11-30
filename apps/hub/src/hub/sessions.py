@@ -8,7 +8,7 @@ Each recording is two files in recordings/ecg/, plus a third once it was analyse
                       floats, little endian, one row of n_channels values per sample,
                       nothing else. numpy.fromfile(path, "<f4").reshape(-1, n_channels)
     <id>.json         the sidecar: what, when, how long, which sticker on which input,
-                      and where samples are missing
+                      where samples are missing, and the pacemaker profile at the time
     <id>.report.json  the analysis of the ECG channel (ecg.analyze), computed when the
                       report is first opened
 
@@ -64,7 +64,7 @@ class Recorder:
     """The one recording that is running. The hub hands it every new sample."""
 
     def __init__(self, folder: Path, kind: str, label: str, seconds: float, fs: float,
-                 channel: int, source: str, electrodes: dict | None = None):
+                 channel: int, source: str, electrodes: dict | None = None, pacemaker: dict | None = None):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         stem = "_".join(filter(None, [stamp, kind, safe_name(label)]))
         self.id, k = stem, 2
@@ -89,6 +89,8 @@ class Recorder:
                                              "position in the file, n the server's sample number, t its clock "
                                              "time. Between two entries samples are missing.",
             "missing_samples": 0, "end_reason": None, "source": source,
+            "pacemaker": pacemaker, "pacemaker_note": "the pacemaker profile when the recording started; "
+                                                       "the report reads the recording with it",
             "recorded_with": "pieeg-home-lab hub",
         }
         self._file = self.path.open("wb")
@@ -170,9 +172,9 @@ class Sessions:
                 write_json(side, meta)
 
     def start(self, kind: str, label: str, seconds: float, fs: float, source: str,
-              electrodes: dict | None = None) -> Recorder:
+              electrodes: dict | None = None, pacemaker: dict | None = None) -> Recorder:
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.active = Recorder(self.folder, kind, label, seconds, fs, self.cfg.channel, source, electrodes)
+        self.active = Recorder(self.folder, kind, label, seconds, fs, self.cfg.channel, source, electrodes, pacemaker)
         return self.active
 
     def stop(self, reason: str):
@@ -260,7 +262,8 @@ class Sessions:
             if stored and stored.get("version") == VERSION and stored.get("n_samples") == meta["n_samples"]:
                 return stored
         segments = [dict(s) for s in meta["segments"]]
-        report = analyze(self.raw(meta), meta["sample_rate_hz"], self.cfg, segments, meta["start_time"])
+        report = analyze(self.raw(meta), meta["sample_rate_hz"], self.cfg, segments, meta["start_time"],
+                         pacemaker=meta.get("pacemaker"))
         report["n_samples"] = meta["n_samples"]
         if not running:
             write_json(cache, report)

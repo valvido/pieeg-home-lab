@@ -64,3 +64,18 @@ class LiveHeart:
                 out["rmssd_ms"] = None if stats["rmssd_ms"] is None else round(stats["rmssd_ms"], 1)
             out["irregular"] = int((minute & usable & ~normal).sum())
         return out
+
+
+def with_pacing(stats: dict, pacing: dict | None, hrv: dict | None) -> dict:
+    """The live numbers read for a paced heart. LiveHeart sees one lead and no beat shapes, so
+    with a pacemaker its HRV would mix paced and own beats: it is replaced by the monitor's,
+    which uses the person's own beats only (monitor.py), and the paced share is added.
+
+    pacing: Monitor.pacing_summary(). hrv: the "hrv" part of the monitor's last summary."""
+    if not pacing or not pacing.get("paced"):
+        return stats
+    hrv = hrv or {}
+    return {**stats, "paced": True, "paced_share": pacing.get("paced_share"),
+            "lower_rate": pacing.get("lower_rate"),
+            "rmssd_ms": hrv.get("rmssd_ms"), "sdnn_ms": hrv.get("sdnn_ms"),
+            "hrv_note": hrv.get("note") or "Not meaningful while the pacemaker sets the rhythm."}
