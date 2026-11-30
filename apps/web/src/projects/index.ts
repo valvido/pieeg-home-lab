@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { BicepsFlexed, Brain, HeartPulse, type LucideIcon } from "lucide-react";
 import { EcgPage } from "./ecg/EcgPage";
+import { ChannelsPage } from "./ecg/ChannelsPage";
 import { PlacementPage } from "./ecg/PlacementPage";
 
 export type Waveform = "ecg" | "eeg" | "emg";
@@ -40,6 +41,7 @@ export const PROJECTS: Project[] = [
     page: EcgPage,
     tabs: [
       { id: "placement", name: "Placement", page: PlacementPage },
+      { id: "channels", name: "Channels", page: ChannelsPage },
     ],
   },
   {

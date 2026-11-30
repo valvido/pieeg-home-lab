@@ -267,7 +267,7 @@ uv run eeg-live-view --host localhost   # Terminal tab 2 (⌘T)
 | `eeg-spectrum` | [`spectrum.py`](packages/eeg/src/eeg/spectrum.py) | Power spectrum, alpha peak frequency and alpha power |
 | `pieeg-example-data` | [`get_example_data.py`](packages/pieeg-io/src/pieeg_io/get_example_data.py) | Downloads PiEEG's example recordings and converts them |
 | `pieeg-self-test` | [`self_test.py`](packages/pieeg-io/src/pieeg_io/self_test.py) | Board noise test (inputs shorted), PiEEG's official hardware check |
-| `pieeg-simulate` | [`simulate.py`](packages/pieeg-io/src/pieeg_io/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test. `--signal ecg` sends a heartbeat |
+| `pieeg-simulate` | [`simulate.py`](packages/pieeg-io/src/pieeg_io/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test. `--signal ecg` sends a 12 lead heartbeat on all 8 channels |
 | `python missions/mission_1_notch.py` | [`mission_1_notch.py`](missions/mission_1_notch.py) | Mission 1 with automatic PASS/FAIL check |
 
 Stream format, CSV columns and sidecar fields: [docs/how-it-works.md](docs/how-it-works.md#data-formats-in-this-repo).
@@ -301,7 +301,7 @@ Once: install [Node.js](https://nodejs.org/) (`brew install node`), then `cd app
 Three terminals, all starting in the `pieeg-home-lab` folder:
 
 ```bash
-uv run pieeg-simulate --signal ecg     # 1: a simulated heartbeat. Leave this out with the real PiEEG
+uv run pieeg-simulate --signal ecg     # 1: a simulated heartbeat on all 8 channels. Leave this out with the real PiEEG
 uv run hub --pieeg-host localhost      # 2: the hub. With the real PiEEG just: uv run hub
 cd apps/web && npm run dev             # 3: the page, then open http://localhost:5173
 ```
@@ -318,6 +318,27 @@ With breasts, V4, V5 and V6 go under the left breast on the chest wall, and V3 s
 
 The list also says which input of the PiEEG-8 each sticker is meant for (RA on REF, RL on BIAS, the other eight on channels 1 to 8). The live page reads one channel only, the one set in `configs/ecg.yaml`: with this placement that is channel 1, LA against RA, which is lead I.
 
+### All channels at once
+
+The **Channels** tab (`http://localhost:5173/#/ecg/channels`) shows all eight inputs live, one trace each, labelled with the sticker the Placement tab puts there. Use it after the stickers are on and before you record: every channel should show the heartbeat, each in its own shape. Switch between **Filtered** (the bandpass and notch of `configs/ecg.yaml`) and **Raw**.
+
+Above each trace are three numbers from the last 2 seconds: the **offset** of the raw signal, the **RMS** (size of the filtered signal, heartbeat and noise together) and the **hum** (the mains frequency in the raw signal). A channel whose RMS is almost zero is marked *flat*: nothing is connected, or the input is shorted. More than 50 µV of hum is marked *check contact*: press the sticker on, or clean the skin and use a fresh one. These limits are rough and set in [`ChannelsPage.tsx`](apps/web/src/projects/ecg/ChannelsPage.tsx), not taken from a standard.
+
+The simulator puts a different lead on each channel (lead I, lead II, V1 to V6, each against RA) and gives V3 more hum than the others, so the check has something to find.
+
+### Recording all channels
+
+The Channels tab also records. Type a label, press **Record all channels**, and press **Stop** when you are done. The hub saves all eight channels, unfiltered, while the live view keeps running, so you can watch the signal you are recording. The list below the button shows every recording, and **CSV** downloads one with the same columns as `pieeg-record`: `t` (the Pi's clock), `n` (sample number), `ch1` to `ch8` in microvolts.
+
+The files stay on your laptop, in `recordings/ecg/` of the folder you started the hub in:
+
+| File | Contents |
+|---|---|
+| `<date>_<time>_free_<label>.f32` | every sample, 8 channels as 32 bit floats: `numpy.fromfile(path, "<f4").reshape(-1, 8)` |
+| `<date>_<time>_free_<label>.json` | when, how long, the sticker on each input (LA, LL, V1 to V6, RA on REF, RL on BIAS), and where samples were lost |
+
+Eight channels take about 30 MB per hour. A recording runs until you stop it, at most 24 hours. If the hub is closed or the laptop sleeps, everything up to that moment is kept and the recording is marked *incomplete* or *interrupted*. Only one recording runs at a time.
+
 ### How it fits together
 
 ```
@@ -325,7 +346,7 @@ PiEEG Server on the Pi          ws://tina.local:1616, raw samples at 250 Hz
         │
         ▼
 hub on the laptop               reads the stream, runs the ECG pipeline
-        │                       ws://localhost:8000/stream/ecg  and  /status
+        │                       ws://localhost:8000/stream/ecg, /stream/channels  and  /status
         ▼
 page in the browser             http://localhost:5173
 ```

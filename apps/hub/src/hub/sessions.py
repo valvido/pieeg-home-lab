@@ -1,15 +1,23 @@
-"""ECG recordings made from the dashboard: a resting ECG of a few minutes, or a Holter
-recording that runs for up to a day.
+"""Recordings made from the dashboard: a resting ECG of a few minutes, a Holter recording
+that runs for up to a day, or a free recording that runs until it is stopped (the Record
+button of the Channels tab).
 
 Each recording is two files in recordings/ecg/, plus a third once it was analysed:
 
-    <id>.f32          the ECG channel as recorded (raw, microvolts): one 32 bit float per
-                      sample, little endian, nothing else. numpy.fromfile(path, "<f4")
-    <id>.json         the sidecar: what, when, how long, and where samples are missing
-    <id>.report.json  the analysis (ecg.analyze), computed when the report is first opened
+    <id>.f32          every channel of the board as recorded (raw, microvolts): 32 bit
+                      floats, little endian, one row of n_channels values per sample,
+                      nothing else. numpy.fromfile(path, "<f4").reshape(-1, n_channels)
+    <id>.json         the sidecar: what, when, how long, which sticker on which input,
+                      and where samples are missing
+    <id>.report.json  the analysis of the ECG channel (ecg.analyze), computed when the
+                      report is first opened
 
-A day at 250 samples per second is 86 MB this way; as a CSV with all eight channels,
-like pieeg-record writes, it would be about 2 GB. Only the ECG channel is kept.
+GET /sessions/<id>/csv gives the same samples as a CSV with the columns of pieeg-record
+(t, n, ch1 ... ch8). Eight channels at 250 samples per second are 8 kB/s on disk, about
+700 MB for a day (a CSV of the same day would be about 2 GB).
+
+Recordings made before all channels were kept hold the ECG channel only: their sidecar
+has no n_channels, and they are read as one channel.
 
 Samples are written as they arrive. If the hub is closed or the laptop sleeps, the file
 ends there and stays readable; the next start of the hub marks it "interrupted".
@@ -32,7 +40,9 @@ KINDS = {
     # kind: (default length, shortest, longest) in seconds
     "resting": (300.0, 5.0, 3600.0),
     "holter": (24 * 3600.0, 60.0, 48 * 3600.0),
+    "free": (24 * 3600.0, 1.0, 48 * 3600.0),   # runs until it is stopped, at most a day by default
 }
+CSV_ROWS = 25_000      # samples per piece of a CSV download
 SAVE_EVERY_S = 5.0     # how often the sidecar of a running recording is written
 LATE_S = 5.0           # a recording ends this long after its planned end, samples or not
 STRIP_LEAD_IN_S = 20   # s of signal before a strip, so the filters and the detector have settled
@@ -54,7 +64,7 @@ class Recorder:
     """The one recording that is running. The hub hands it every new sample."""
 
     def __init__(self, folder: Path, kind: str, label: str, seconds: float, fs: float,
-                 channel: int, source: str):
+                 channel: int, source: str, electrodes: dict | None = None):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         stem = "_".join(filter(None, [stamp, kind, safe_name(label)]))
         self.id, k = stem, 2
@@ -68,11 +78,13 @@ class Recorder:
             "start_time": None, "end_time": None,
             "time_note": "Pi's clock, written in the laptop's time zone with its UTC offset",
             "planned_duration_s": seconds, "duration_s": 0.0, "sample_rate_hz": fs, "n_samples": 0,
-            "channel": channel, "units": "microvolts",
+            "channel": channel, "channel_note": "the input the ECG analysis reads, counted from 1",
+            "n_channels": None, "electrodes": electrodes or None, "units": "microvolts",
             "units_note": "As converted by PiEEG Server. Read against the ADS1299 datasheet that is half "
                           "the true value at gain 1; see the README note and Mission 5.",
             "data_filtering": "none: the hub keeps PiEEG Server's filters off, the file holds the unfiltered signal",
-            "file_format": "32 bit float, little endian, one value per sample, the ECG channel only",
+            "file_format": "32 bit float, little endian, one row of n_channels values per sample, "
+                           "channel 1 first",
             "segments": [], "segments_note": "Each entry starts a run of consecutive samples: index is the "
                                              "position in the file, n the server's sample number, t its clock "
                                              "time. Between two entries samples are missing.",
@@ -89,6 +101,9 @@ class Recorder:
         """Write new samples. Returns True when the planned length is reached."""
         if self.done or not samples:
             return self.done
+        if self.meta["n_channels"] is None:
+            self.meta["n_channels"] = len(samples[0].uv)
+        width = self.meta["n_channels"]
         values = []
         for s in samples:
             if self._first_t is not None and s.t - self._first_t >= self.meta["planned_duration_s"]:
@@ -101,7 +116,8 @@ class Recorder:
             if self._first_t is None:
                 self._first_t = s.t
                 self.meta["start_time"] = datetime.fromtimestamp(s.t).astimezone().isoformat(timespec="milliseconds")
-            values.append(s.uv[self.channel - 1])
+            row = list(s.uv[:width])
+            values.append(row + [float("nan")] * (width - len(row)))   # never a shifted column
             self._last_n, self._last_t = s.n, s.t
         if values:
             self._file.write(np.asarray(values, dtype="<f4").tobytes())
@@ -148,14 +164,15 @@ class Sessions:
             meta = self._read(side)
             if meta and meta.get("status") == "recording":
                 data = side.with_suffix(".f32")
-                n = data.stat().st_size // 4 if data.exists() else 0
+                n = data.stat().st_size // (4 * (meta.get("n_channels") or 1)) if data.exists() else 0
                 meta.update(status="interrupted", n_samples=n, end_reason="the hub ended during the recording",
                             duration_s=round(n / meta.get("sample_rate_hz", 250), 3))
                 write_json(side, meta)
 
-    def start(self, kind: str, label: str, seconds: float, fs: float, source: str) -> Recorder:
+    def start(self, kind: str, label: str, seconds: float, fs: float, source: str,
+              electrodes: dict | None = None) -> Recorder:
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.active = Recorder(self.folder, kind, label, seconds, fs, self.cfg.channel, source)
+        self.active = Recorder(self.folder, kind, label, seconds, fs, self.cfg.channel, source, electrodes)
         return self.active
 
     def stop(self, reason: str):
@@ -192,17 +209,45 @@ class Sessions:
             if meta and "kind" in meta:
                 out.append({k: meta.get(k) for k in (
                     "id", "kind", "label", "status", "start_time", "planned_duration_s", "duration_s",
-                    "missing_samples", "end_reason", "summary")})
+                    "missing_samples", "end_reason", "n_channels", "summary")})
         return out
 
     def delete(self, session_id: str):
         for suffix in (".f32", ".json", ".report.json"):
             (self.folder / f"{session_id}{suffix}").unlink(missing_ok=True)
 
-    def raw(self, meta: dict) -> np.ndarray:
+    def samples(self, meta: dict) -> np.ndarray:
+        """Every channel, shape (samples, channels), read from disk as needed."""
         path = self.folder / f"{meta['id']}.f32"
-        n = min(meta["n_samples"], path.stat().st_size // 4) if path.exists() else 0
-        return np.memmap(path, dtype="<f4", mode="r", shape=(n,)) if n else np.empty(0, dtype="<f4")
+        width = meta.get("n_channels") or 1
+        n = min(meta["n_samples"], path.stat().st_size // (4 * width)) if path.exists() else 0
+        if not n:
+            return np.empty((0, width), dtype="<f4")
+        return np.memmap(path, dtype="<f4", mode="r", shape=(n, width))
+
+    def raw(self, meta: dict) -> np.ndarray:
+        """The ECG channel."""
+        data = self.samples(meta)
+        return data[:, meta["channel"] - 1] if meta.get("n_channels") else data[:, 0]
+
+    def csv(self, session_id: str):
+        """The recording as CSV text, piece by piece: t, n, ch1 ... like pieeg-record.
+        t is the Pi's clock and n its sample number, both counted on from the start of
+        each run of consecutive samples."""
+        meta = self.meta(session_id)
+        data, fs = self.samples(meta), meta["sample_rate_hz"]
+        names = [f"ch{k + 1}" for k in range(data.shape[1])] if meta.get("n_channels") else [f"ch{meta['channel']}"]
+        yield ",".join(["t", "n"] + names) + "\n"
+        segments = meta["segments"] or [{"index": 0, "n": 0, "t": 0.0}]
+        bounds = [s["index"] for s in segments] + [len(data)]
+        for seg, a, b in zip(segments, bounds[:-1], bounds[1:]):
+            for start in range(a, b, CSV_ROWS):
+                stop = min(b, start + CSV_ROWS)
+                k = np.arange(start - a, stop - a)
+                lines = []
+                for t, n, row in zip(seg["t"] + k / fs, seg["n"] + k, data[start:stop]):
+                    lines.append(f"{t:.3f},{n}," + ",".join(f"{v:.2f}" for v in row) + "\n")
+                yield "".join(lines)
 
     def report(self, session_id: str) -> dict:
         """The analysis of a recording. A finished recording is analysed once and the

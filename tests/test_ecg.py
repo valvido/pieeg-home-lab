@@ -95,6 +95,33 @@ def test_hub_streams_the_simulated_ecg_and_restores_the_server_filters(sim_ecg):
     assert talk(sim_ecg)["filter"] is True           # and back on afterwards
 
 
+def test_the_simulated_heartbeat_is_on_every_channel_in_its_own_shape():
+    n, x = simulated_ecg(10)
+    settled = 3 * FS   # past the start of the filters
+    clean = [EcgPipeline(EcgConfig(channel=ch), FS).process(Chunk(x, n, FS)).clean[settled:] for ch in range(1, 9)]
+    for ch, y in enumerate(clean, start=1):
+        assert np.ptp(y) > 800, f"channel {ch} shows no clear heartbeat"
+    v1, v4 = clean[2], clean[5]
+    assert -v1.min() > v1.max()                      # V1 (channel 3): the deep S wave dominates
+    assert v4.max() > 1.5 * -v4.min()                # V4 (channel 6): the tall R wave dominates
+
+
+def test_hub_streams_every_channel_with_a_contact_check(sim_ecg):
+    with TestClient(create_app("127.0.0.1", sim_ecg)) as client:
+        with client.websocket_connect("/stream/channels") as ws:
+            messages = [json.loads(ws.receive_text()) for _ in range(90)]
+    assert all(m["type"] == "channels" and m["fs"] == FS for m in messages)
+    n = np.concatenate([m["n"] for m in messages])
+    raw = np.concatenate([m["raw"] for m in messages], axis=1)
+    clean = np.concatenate([m["clean"] for m in messages], axis=1)
+    assert raw.shape == clean.shape == (8, len(n)) and np.all(np.diff(n) == 1)
+    assert np.all(np.ptp(clean[:, FS:], axis=1) > 800)   # a heartbeat on all eight
+    checks = [m["check"] for m in messages if m.get("check")]
+    assert checks and len(checks[-1]) == 8
+    hum = [c["hum"] for c in checks[-1]]
+    assert 70 < hum[4] < 90 and 9 < hum[0] < 15          # V3 sits badly in the simulator
+
+
 # ---- beats, HRV and the analysis of a recording -----------------------------
 
 def ecg_with_beats_at(beat_times, seconds, noise=6.0, seed=0):
@@ -251,8 +278,10 @@ def test_hub_records_a_resting_ecg_and_reports_on_it(sim_ecg, tmp_path):
         meta = client.get(f"/sessions/{sid}").json()
         assert meta["status"] == "complete" and meta["end_reason"] == "planned length reached"
         assert meta["n_samples"] == pytest.approx(12 * FS, abs=5) and meta["missing_samples"] == 0
-        raw = np.fromfile(tmp_path / f"{sid}.f32", "<f4")
+        assert meta["n_channels"] == 8 and meta["channel"] == 1
+        raw = np.fromfile(tmp_path / f"{sid}.f32", "<f4").reshape(-1, 8)
         assert len(raw) == meta["n_samples"]
+        assert np.all(np.ptp(raw, axis=0) > 800)                 # all eight leads were kept
 
         # the live stream carried the beats and the numbers of the live view
         beats = np.concatenate([m["beats"] for m in messages])
@@ -299,3 +328,44 @@ def test_hub_holter_recording_is_stopped_by_hand_and_survives_a_hub_that_dies(si
         again = client.get(f"/sessions/{left}").json()
         assert again["status"] == "interrupted" and again["n_samples"] == side["n_samples"]
         assert client.get(f"/sessions/{left}/report").json()["beats"] >= 0
+
+
+def test_hub_free_recording_keeps_every_channel_and_downloads_as_csv(sim_ecg, tmp_path):
+    layout = {"ch1": "LA", "ch2": "LL", "ch3": "V1", "ref": "RA", "bias": "RL"}
+    with TestClient(create_app("127.0.0.1", sim_ecg, recordings=tmp_path)) as client:
+        with client.websocket_connect("/stream/channels") as ws:
+            ws.receive_text()
+            started = client.post("/sessions", json={"kind": "free", "label": "screening", "electrodes": layout})
+            assert started.status_code == 200, started.text
+            sid = started.json()["id"]
+            for _ in range(75):                                  # about 3 seconds
+                ws.receive_text()
+            meta = client.post(f"/sessions/{sid}/stop").json()
+        assert meta["status"] == "complete" and meta["electrodes"] == layout
+        assert meta["n_channels"] == 8 and meta["n_samples"] > 2 * FS
+        assert client.get("/sessions").json()[0]["n_channels"] == 8
+
+        response = client.get(f"/sessions/{sid}/csv")
+        assert response.status_code == 200 and "attachment" in response.headers["content-disposition"]
+        lines = response.text.strip().split("\n")
+        assert lines[0] == "t,n,ch1,ch2,ch3,ch4,ch5,ch6,ch7,ch8"
+        rows = np.array([[float(v) for v in line.split(",")] for line in lines[1:]])
+        assert rows.shape == (meta["n_samples"], 10)
+        assert np.all(np.diff(rows[:, 1]) == 1) and rows[0, 1] == meta["segments"][0]["n"]
+        assert np.allclose(np.diff(rows[:, 0]), 1 / FS, atol=1e-3)
+        saved = np.fromfile(tmp_path / f"{sid}.f32", "<f4").reshape(-1, 8)
+        assert np.allclose(rows[:, 2:], saved, atol=0.006)
+
+
+def test_a_recording_from_before_all_channels_were_kept_still_reads(tmp_path):
+    from hub.sessions import Sessions
+    n, x = simulated_ecg(12)
+    x[:, 0].astype("<f4").tofile(tmp_path / "old.f32")         # the ECG channel only
+    meta = {"id": "old", "kind": "resting", "status": "complete", "start_time": None,
+            "sample_rate_hz": FS, "n_samples": len(n), "channel": 1,
+            "segments": [{"index": 0, "n": 1, "t": 1000.0}]}
+    (tmp_path / "old.json").write_text(json.dumps(meta))
+    sessions = Sessions(tmp_path, EcgConfig())
+    assert 11 <= sessions.report("old")["beats"] <= 14
+    csv = "".join(sessions.csv("old")).strip().split("\n")
+    assert csv[0] == "t,n,ch1" and len(csv) == len(n) + 1 and csv[1].startswith("1000.000,1,")

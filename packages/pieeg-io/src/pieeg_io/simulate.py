@@ -16,10 +16,14 @@ The signal: an alpha rhythm (10 Hz) that gets stronger every other 10 seconds
     pieeg-simulate
     eeg-live-view --host localhost      # in a second Terminal tab
 
-With --signal ecg it sends a heartbeat instead: an ECG on channel 1 (R peak about 1 mV),
-a smaller one on channel 2, with breathing drift, 50 Hz hum and noise. The heart rate
-rises and falls with the breath. ecg_beat_times() returns where the R peaks are, so a
-beat detector can be scored against the truth.
+With --signal ecg it sends a heartbeat instead, on all 8 channels: a 12 lead ECG wired
+like the Placement tab of the dashboard (Mason-Likar, RA on REF, RL on BIAS). Every
+channel is one electrode against RA, so each shows its own shape of the same beat:
+channel 1 LA (lead I, R peak about 1 mV), channel 2 LL (lead II), channels 3 to 8 the
+chest electrodes V1 to V6. On top: breathing drift, 50 Hz hum and noise, a little more
+of each on some channels, as with stickers that sit less well. The heart rate rises
+and falls with the breath. ecg_beat_times() returns where the R peaks are, so a beat
+detector can be scored against the truth.
 
 Test hooks, used by tests/: {"cmd": "sim_outage", "seconds": 4} stops all traffic like a
 WiFi drop, {"cmd": "sim_restart"} closes every connection and resets the server like
@@ -86,31 +90,56 @@ def ecg_beat_times(seconds: float) -> list:
     return out
 
 
-def ecg_value(t: float) -> float:
-    """The clean ECG in µV at time t."""
+# How tall each wave (P, Q, R, S, T) is in each lead, as a factor of ECG_WAVES. Rough
+# textbook shapes of a healthy heart: the R wave grows from V1 to V4 while the S wave
+# shrinks, and the T wave is flat to negative in V1.
+ECG_LEADS = {
+    "I":  (1.0, 1.0, 1.0, 1.0, 1.0),
+    "II": (1.4, 0.6, 1.3, 0.8, 1.2),
+    "V1": (0.6, 0.0, 0.3, 4.5, -0.2),
+    "V2": (0.6, 0.0, 0.6, 6.5, 1.8),
+    "V3": (0.6, 0.3, 1.0, 4.0, 1.7),
+    "V4": (0.6, 0.6, 1.5, 2.2, 1.5),
+    "V5": (0.6, 0.8, 1.3, 1.1, 1.2),
+    "V6": (0.6, 0.8, 1.0, 0.5, 0.9),
+}
+# What each channel of the board sees: the electrode on its input against RA on REF.
+ECG_CHANNELS = ("LA", "LL", "V1", "V2", "V3", "V4", "V5", "V6")
+ECG_HUM = (12.0, 14.0, 10.0, 12.0, 80.0, 11.0, 13.0, 18.0)   # µV of 50 Hz per channel: V3 sits badly
+ECG_NOISE = (6.0, 6.0, 7.0, 6.0, 9.0, 6.0, 8.0, 10.0)        # µV, V6 under the arm moves the most
+
+
+def ecg_value(t: float, lead: str = "I") -> float:
+    """The clean ECG in µV at time t, in one of the leads of ECG_LEADS."""
+    scale = ECG_LEADS[lead]
     nearest = round(t / ECG_RR)
     v = 0.0
     for k in (nearest - 1, nearest, nearest + 1):
         if k < 1:
             continue
         dt = t - ecg_beat_time(k)
-        for _, offset, height, width in ECG_WAVES:
-            v += height * math.exp(-0.5 * ((dt - offset) / width) ** 2)
+        for f, (_, offset, height, width) in zip(scale, ECG_WAVES):
+            v += f * height * math.exp(-0.5 * ((dt - offset) / width) ** 2)
     return v
+
+
+def ecg_channels(t: float) -> list:
+    """The clean ECG in µV on each of the 8 channels: electrode minus RA.
+
+    LA - RA is lead I and LL - RA is lead II. A chest lead Vk is measured against the
+    mean of RA, LA and LL, so Vk - RA = Vk + (I + II) / 3."""
+    i, ii = ecg_value(t, "I"), ecg_value(t, "II")
+    return [i, ii] + [ecg_value(t, f"V{k}") + (i + ii) / 3 for k in range(1, 7)]
 
 
 def make_ecg_sample(n: int, rng: random.Random):
     t = n / FS
-    beat = ecg_value(t)
     out = []
-    for ch in range(N_CH):
-        v = 12.0 * math.sin(2 * math.pi * 50.0 * t)                  # mains hum
+    for ch, beat in enumerate(ecg_channels(t)):
+        v = beat
+        v += ECG_HUM[ch] * math.sin(2 * math.pi * 50.0 * t)          # mains hum
         v += 150.0 * math.sin(2 * math.pi * ECG_BREATH_HZ * t + ch)  # the chest moves with the breath
-        v += rng.gauss(0, 6.0)
-        if ch == 0:
-            v += beat
-        elif ch == 1:
-            v += 0.5 * beat                                          # a second, weaker lead
+        v += rng.gauss(0, ECG_NOISE[ch])
         out.append(v)
     return out
 
@@ -266,7 +295,7 @@ def cli():
     p.add_argument("--port", type=int, default=1616)
     p.add_argument("--bind", default="127.0.0.1", help="use 0.0.0.0 to reach it from other devices")
     p.add_argument("--signal", choices=sorted(SIGNALS), default="eeg",
-                   help="eeg: alpha and blinks (default). ecg: a heartbeat on channels 1 and 2")
+                   help="eeg: alpha and blinks (default). ecg: a 12 lead heartbeat on all 8 channels")
     a = p.parse_args()
     try:
         asyncio.run(main(a.port, a.bind, a.signal))
