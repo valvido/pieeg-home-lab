@@ -4,14 +4,15 @@ import { PROJECTS } from "./projects";
 
 // The start page lists the dashboards (src/projects/index.ts). Each one lives at
 // #/<id>, so the address works without any setup on whatever serves the page.
+// Whatever follows (#/ecg/holter) is handed to the dashboard as `path`.
 const subscribe = (onChange: () => void) => {
   window.addEventListener("hashchange", onChange);
   return () => window.removeEventListener("hashchange", onChange);
 };
-const currentId = () => location.hash.replace(/^#\/?/, "");
+const currentRoute = () => location.hash.replace(/^#\/?/, "");
 
 export function App() {
-  const id = useSyncExternalStore(subscribe, currentId);
+  const [id, ...path] = useSyncExternalStore(subscribe, currentRoute).split("/").map(decodeURIComponent);
   const project = PROJECTS.find((p) => p.id === id && p.page);
   const Page = project?.page;
 
@@ -29,7 +30,7 @@ export function App() {
           </nav>
         )}
       </header>
-      <main>{Page ? <Page /> : <Home />}</main>
+      <main>{Page ? <Page path={path.filter(Boolean)} /> : <Home />}</main>
     </>
   );
 }

@@ -6,6 +6,8 @@ export type LiveTraceHandle = {
   push: (seconds: number[], values: number[]) => void;
   /** Break the line, after lost samples. */
   gap: () => void;
+  /** Mark moments with a dot above the trace, for example the heartbeats. Seconds. */
+  mark: (seconds: number[]) => void;
   clear: () => void;
 };
 
@@ -15,6 +17,8 @@ type Props = {
   unit: string;
   /** Name of the CSS variable with the line colour, for example "--trace". */
   colorVar: string;
+  /** The y axis shows at least this range, so small wobbles don't fill the chart. */
+  minSpan?: number;
 };
 
 /**
@@ -22,12 +26,13 @@ type Props = {
  * and drawn once per animation frame, so the page does not re-render per sample.
  */
 export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
-  { windowSeconds, height, unit, colorVar },
+  { windowSeconds, height, unit, colorVar, minSpan = 0 },
   ref,
 ) {
   const box = useRef<HTMLDivElement>(null);
   const xs = useRef<number[]>([]);
   const ys = useRef<(number | null)[]>([]);
+  const marks = useRef<number[]>([]);
   const dirty = useRef(false);
 
   useImperativeHandle(ref, () => ({
@@ -41,6 +46,11 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
         xs.current.splice(0, drop);
         ys.current.splice(0, drop);
       }
+      while (marks.current.length && marks.current[0] < from) marks.current.shift();
+      dirty.current = true;
+    },
+    mark(seconds) {
+      marks.current.push(...seconds);
       dirty.current = true;
     },
     gap() {
@@ -49,6 +59,7 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
     clear() {
       xs.current = [];
       ys.current = [];
+      marks.current = [];
       dirty.current = true;
     },
   }), [windowSeconds]);
@@ -69,9 +80,25 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
         scales: { x: { time: false } },
         axes: [
           { ...axis, values: (_, ticks) => ticks.map((t) => `${Number(t.toFixed(1))} s`) },
-          { ...axis, size: 64, values: (_, ticks) => ticks.map((t) => `${t} ${unit}`) },
+          { ...axis, size: 72, values: (_, ticks) => ticks.map((t) => `${t} ${unit}`) },
         ],
         series: [{}, { stroke: color, width: 1.5, spanGaps: false, points: { show: false } }],
+        hooks: {
+          draw: [
+            (u) => {
+              const ctx = u.ctx;
+              const r = 3 * (devicePixelRatio || 1);
+              ctx.fillStyle = color;
+              for (const s of marks.current) {
+                const x = u.valToPos(s, "x", true);
+                if (x < u.bbox.left || x > u.bbox.left + u.bbox.width) continue;
+                ctx.beginPath();
+                ctx.arc(x, u.bbox.top + 2 * r, r, 0, 2 * Math.PI);
+                ctx.fill();
+              }
+            },
+          ],
+        },
       },
       [[], []],
       el,
@@ -84,7 +111,8 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
         const last = x.length ? x[x.length - 1] : windowSeconds;
         plot.batch(() => {
           plot.setData([x, ys.current], false);
-          plot.setScale("x", { min: last - windowSeconds, max: last });
+          // until the window is full, it starts at the first sample (no empty negative times)
+          plot.setScale("x", { min: Math.max(last - windowSeconds, x.length ? x[0] : 0), max: last });
           let lo = Infinity;
           let hi = -Infinity;
           for (const v of ys.current) {
@@ -92,9 +120,10 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
             if (v < lo) lo = v;
             if (v > hi) hi = v;
           }
-          if (lo < hi) {
-            const pad = (hi - lo) * 0.1;
-            plot.setScale("y", { min: lo - pad, max: hi + pad });
+          if (lo < hi || (lo === hi && minSpan > 0)) {
+            const middle = (lo + hi) / 2;
+            const half = Math.max((hi - lo) * 0.6, minSpan / 2);
+            plot.setScale("y", { min: middle - half, max: middle + half });
           }
         });
       }
@@ -108,7 +137,7 @@ export const LiveTrace = forwardRef<LiveTraceHandle, Props>(function LiveTrace(
       resize.disconnect();
       plot.destroy();
     };
-  }, [windowSeconds, height, unit, colorVar]);
+  }, [windowSeconds, height, unit, colorVar, minSpan]);
 
   return <div ref={box} className="trace" style={{ height }} />;
 });

@@ -16,7 +16,7 @@ export type Project = {
   icon: LucideIcon;
   waveform: Waveform;
   color: string;         // CSS variable from style.css
-  page?: ComponentType;
+  page?: ComponentType<{ path: string[] }>;   // path: the rest of the address, #/ecg/holter → ["holter"]
 };
 
 export const PROJECTS: Project[] = [

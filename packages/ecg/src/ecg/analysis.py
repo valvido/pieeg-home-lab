@@ -258,7 +258,7 @@ def _hourly(start_time, elapsed_s, segments, seg_index, seg_time, fs, bad, win,
         except ValueError:
             pass
     hour_of = lambda seconds: ((np.asarray(seconds) + offset) // 3600).astype(int)
-    n_hours = int((elapsed_s + offset) // 3600) + 1
+    n_hours = max(1, int(np.ceil((elapsed_s + offset) / 3600)))   # ending at 18:00 sharp adds no 18:00 row
 
     recorded = np.zeros(n_hours)
     for k in range(len(segments)):   # the seconds each run adds to each hour

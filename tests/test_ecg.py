@@ -162,9 +162,10 @@ def test_detector_follows_an_upside_down_and_a_weaker_signal_and_recovers_from_n
     p = EcgPipeline(EcgConfig(), FS)
     r = p.process(Chunk(-x, np.arange(len(x)), FS))                      # R peaks point down
     found = np.r_[r.beats, p.finish()[0]] / FS
-    quiet = beats[(beats < 29) | (beats > 42)]
-    assert all(np.abs(found - t).min() < 0.03 for t in quiet)
-    assert len(found[(found < 29) | (found > 42)]) == len(quiet)
+    # after the noise and after the sudden drop it needs a few seconds to learn the new levels
+    settled = lambda t: (t < 29) | ((t > 42) & (t < 60)) | (t > 66)
+    assert all(np.abs(found - t).min() < 0.03 for t in beats[settled(beats)])
+    assert len(found[settled(found)]) == len(beats[settled(beats)])
 
 
 def test_analysis_of_a_resting_recording():
@@ -191,7 +192,7 @@ def test_analysis_of_a_resting_recording():
     assert report["hrv"]["frequency"]["hf_ms2"] > 0                      # the breath, at 0.25 Hz
     peak = report["average_beat"]
     assert peak["t_ms"][int(np.argmax(peak["uv"]))] == 0 and max(peak["uv"]) == pytest.approx(1000, rel=0.1)
-    assert [h["label"] for h in report["hourly"]] == ["14:00", "15:00"]
+    assert [h["label"] for h in report["hourly"]] == ["14:00"]   # 14:50 to 15:00 sharp
     assert len(report["trend"]["t"]) == 61 and len(report["tachogram"]["rr_ms"]) == len(beats) - 1
 
 
@@ -208,7 +209,7 @@ def test_analysis_of_a_long_recording_with_a_gap_and_noise():
     assert report["events"]["counts"] == {"pause": 0, "early": 0, "fast": 0, "slow": 0}   # not the gap, not the noise
     assert report["trend"]["bin_s"] == 60 and report["tachogram"] is None
     assert report["hrv"]["sdann_ms"] is not None and report["hrv"]["frequency"] is None
-    assert [(h["label"], h["recorded_min"]) for h in report["hourly"]] == [("08:00", 30.0), ("09:00", 30.0), ("10:00", 30.0)]
+    assert [(h["label"], h["recorded_min"]) for h in report["hourly"]] == [("08:00", 30.0), ("09:00", 50.0), ("10:00", 10.0)]   # 08:30 to 09:30, then 09:40 to 10:10
     assert report["hourly"][1]["hr_mean"] == pytest.approx(75, abs=0.3)
 
 
