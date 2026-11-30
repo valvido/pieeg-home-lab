@@ -3,6 +3,7 @@ The hub runs on the laptop between the Pi and the dashboard.
 
     PiEEG Server (ws://tina.local:1616)  ->  hub  ->  ws://localhost:8000/stream/ecg
                                                    ws://localhost:8000/stream/channels
+                                                   ws://localhost:8000/stream/monitor
 
 It reads the raw stream (like record.py it switches PiEEG Server's filters off, and back
 on when it stops), runs the ECG pipeline on every batch of new samples and sends the
@@ -31,6 +32,26 @@ configs/ecg.yaml on each of them:
                 offset (mean of the raw signal), rms (size of the clean signal) and hum
                 (amplitude of the mains frequency in the raw signal), all in microvolts
 
+/stream/monitor is the 12 lead monitor (ecg/monitor.py, the Monitor tab): all eight
+channels as the twelve standard leads, and what is read from them:
+
+    {"type": "monitor", "fs": 250, "n": [...], "leads": {"I": [...], ..., "V6": [...]},
+     "reset": false, "beats": [...], "summary": {...}, "report": {...}}
+
+    leads    the live filtered leads, µV
+    summary  once per second: heart rate, rhythm and beat labels, HRV, breathing, the
+             stress score against the baseline, the trend and the running test
+    report   every REPORT_S seconds: the average beat in 12 leads, its intervals, axis
+             and amplitudes, and the findings in plain words
+
+The guided tests of the monitor (ecg/protocols.py) run in the hub, so they go on when
+the page is closed. Their results are kept in recordings/ecg/checks/history.jsonl:
+
+    POST   /monitor/tests            {"kind": "resting" | "orthostatic" | "recovery",
+                                      "posture": "lying" | "sitting"}
+    DELETE /monitor/tests            cancel the running test
+    GET    /monitor/history          every result so far, oldest first
+
     hub                              # Pi on tina.local
     hub --pieeg-host localhost       # together with pieeg-simulate --signal ecg
 
@@ -57,6 +78,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -67,12 +89,56 @@ from pydantic import BaseModel
 
 from biosignal import Bandpass, Chain, Chunk, Notch
 from ecg import EcgConfig, EcgPipeline, LiveHeart, load_config
+from ecg.leads import LEADS, twelve_leads
+from ecg.monitor import Monitor
+from ecg.protocols import KINDS as TEST_KINDS
 from hub.sessions import KINDS, Sessions
 from pieeg_io.stream import DEFAULT_HOST, DEFAULT_PORT, SAMPLE_RATE, EEGStream
 
 POLL_S = 0.04   # how often new samples are collected: 25 messages per second
 CHECK_S = 2.0   # s of signal behind the contact check of /stream/channels
 MAINS_HZ = 50.0 # the hum the check measures when configs/ecg.yaml has no notch
+REPORT_S = 5.0  # s between two 12 lead reports of /stream/monitor
+BASELINE_H = 16 # a resting check younger than this is the stress baseline when the hub starts
+
+
+class History:
+    """The results of the monitor's tests, one JSON line each."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def all(self) -> list:
+        if not self.path.exists():
+            return []
+        out = []
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue   # a line cut short by a crash
+        return out
+
+    def add(self, result: dict):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(result) + "\n")
+
+    def baseline(self, now: datetime) -> dict | None:
+        """The last good resting check, if it is recent enough to stand for today."""
+        for r in reversed(self.all()):
+            if r.get("kind") != "resting" or not r.get("ok"):
+                continue
+            try:
+                at = datetime.fromisoformat(r["at"])
+            except (KeyError, ValueError):
+                continue
+            if now - at > timedelta(hours=BASELINE_H):
+                return None
+            keys = ("hr", "rmssd_ms", "sdnn_ms", "ln_rmssd", "ln_rmssd_sd", "hr_sd", "breathing", "beats",
+                    "share_normal", "posture", "at")
+            return {**{k: r.get(k) for k in keys}, "source": "resting check"}
+        return None
 
 
 class AllChannels:
@@ -124,6 +190,11 @@ class AllChannels:
                 for o, r, h in zip(offset, rms, hum)]
 
 
+class NewTest(BaseModel):
+    kind: str
+    posture: str | None = None
+
+
 class NewSession(BaseModel):
     kind: str
     label: str = ""
@@ -137,8 +208,11 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
     stream = EEGStream(pieeg_host, pieeg_port, raw=True)
     clients: set[WebSocket] = set()            # /stream/ecg
     channel_clients: set[WebSocket] = set()    # /stream/channels
+    monitor_clients: set[WebSocket] = set()    # /stream/monitor
     sessions = Sessions(Path(recordings), cfg)
-    state = {"pipeline": None, "heart": None, "channels": None, "error": None, "stats_n": 0, "check_n": 0}
+    history = History(Path(recordings) / "checks" / "history.jsonl")
+    state = {"pipeline": None, "heart": None, "channels": None, "monitor": None, "error": None,
+             "stats_n": 0, "check_n": 0, "summary_n": 0, "report_n": None}
 
     def sample_rate() -> float:
         return float(stream.server_info.get("sample_rate") or SAMPLE_RATE)
@@ -150,20 +224,54 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
             except Exception:   # the client went away: its handler removes it
                 group.discard(ws)
 
-    def step() -> tuple[str | None, str | None]:
+    def step() -> tuple[str | None, str | None, str | None]:
         """Turn the samples that arrived since the last call into one message for each
-        stream: (/stream/ecg, /stream/channels)."""
+        stream: (/stream/ecg, /stream/channels, /stream/monitor)."""
         samples = stream.get_new()
         sessions.feed(samples)
         if not samples:
-            return None, None
+            return None, None, None
         if state["pipeline"] is None:
             state["pipeline"] = EcgPipeline(cfg, sample_rate())
             state["heart"] = LiveHeart(sample_rate())
             state["channels"] = AllChannels(cfg, sample_rate())
         pipeline, heart = state["pipeline"], state["heart"]
         chunk = Chunk(data=np.array([s.uv for s in samples]), n=[s.n for s in samples], fs=pipeline.fs)
-        return ecg_message(pipeline, heart, chunk), channels_message(state["channels"], chunk)
+        return (ecg_message(pipeline, heart, chunk), channels_message(state["channels"], chunk),
+                monitor_message(chunk))
+
+    def get_monitor() -> Monitor:
+        if state["monitor"] is None:
+            state["monitor"] = Monitor(cfg, sample_rate(), baseline=history.baseline(datetime.now()))
+        return state["monitor"]
+
+    def monitor_message(chunk: Chunk) -> str | None:
+        """The monitor runs all the time, so a test goes on with the page closed."""
+        if chunk.data.shape[1] < 8:
+            return None
+        monitor = get_monitor()
+        fed = monitor.feed(chunk)
+        now_n = int(chunk.n[-1])
+        message = {"type": "monitor", "fs": monitor.fs, "n": chunk.n.tolist(), "reset": fed["reset"],
+                   "beats": np.round(fed["beats"], 2).tolist()}
+        if not 0 <= now_n - state["summary_n"] < monitor.fs:   # once per second
+            state["summary_n"] = now_n
+            message["summary"] = monitor.tick(now_n)
+            for result in monitor.finished:
+                result["at"] = datetime.now().isoformat(timespec="seconds")
+                history.add(result)
+                if monitor.baseline and result.get("kind") == "resting" and result.get("ok"):
+                    monitor.baseline["at"] = result["at"]
+            monitor.finished.clear()
+        if not monitor_clients:
+            return None
+        leads = twelve_leads(fed["clean"])
+        message["leads"] = {name: np.round(leads[:, k], 1).tolist() for k, name in enumerate(LEADS)}
+        last = state["report_n"]
+        if last is None or not 0 <= now_n - last < REPORT_S * monitor.fs:
+            state["report_n"] = now_n
+            message["report"] = monitor.report()
+        return json.dumps(message)
 
     def ecg_message(pipeline: EcgPipeline, heart: LiveHeart, chunk: Chunk) -> str:
         r = pipeline.process(chunk)
@@ -196,15 +304,17 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
     async def pump():
         while True:
             try:
-                ecg, channels = step()
+                ecg, channels, monitor = step()
                 state["error"] = None
             except Exception as e:   # shown in /status, the next batch tries again
-                ecg = channels = None
+                ecg = channels = monitor = None
                 state["error"] = f"{type(e).__name__}: {e}"
             if ecg:
                 await broadcast(clients, ecg)
             if channels:
                 await broadcast(channel_clients, channels)
+            if monitor:
+                await broadcast(monitor_clients, monitor)
             await asyncio.sleep(POLL_S)
 
     @asynccontextmanager
@@ -230,7 +340,7 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
                 "samples_received": stream.samples_received,
                 "server": dict(stream.server_info), "last_error": stream.last_error,
                 "error": str(error) if error else None,
-                "events": stream.events[-20:], "dashboards": len(clients) + len(channel_clients),
+                "events": stream.events[-20:], "dashboards": len(clients) + len(channel_clients) + len(monitor_clients),
                 "ecg": asdict(cfg), "recording": sessions.active.id if sessions.active else None}
 
     def known(session_id: str) -> dict:
@@ -314,6 +424,36 @@ def create_app(pieeg_host: str = DEFAULT_HOST, pieeg_port: int = DEFAULT_PORT,
     @app.websocket("/stream/channels")
     async def stream_channels(ws: WebSocket):
         await serve(ws, channel_clients)
+
+    @app.websocket("/stream/monitor")
+    async def stream_monitor(ws: WebSocket):
+        state["report_n"] = None   # the newcomer gets the 12 lead report with the next batch
+        await serve(ws, monitor_clients)
+
+    # async: these run on the event loop, between two batches of the pump, never during one
+    @app.post("/monitor/tests")
+    async def start_test(new: NewTest):
+        if new.kind not in TEST_KINDS:
+            raise HTTPException(422, f"kind must be one of {list(TEST_KINDS)}")
+        if new.posture not in (None, "lying", "sitting"):
+            raise HTTPException(422, "posture must be lying or sitting")
+        if not stream.connected or state["monitor"] is None:
+            raise HTTPException(409, f"The PiEEG is not connected ({stream.url}), there is nothing to measure.")
+        monitor = state["monitor"]
+        if monitor.protocol is not None:
+            raise HTTPException(409, f"The {monitor.protocol.kind} test is still running. Cancel it first.")
+        options = {"posture": new.posture} if new.posture else {}
+        return monitor.start(new.kind, **options)
+
+    @app.delete("/monitor/tests")
+    async def cancel_test():
+        if state["monitor"] is not None:
+            state["monitor"].cancel()
+        return {"cancelled": True}
+
+    @app.get("/monitor/history")
+    def monitor_history():
+        return history.all()
 
     return app
 

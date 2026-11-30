@@ -326,6 +326,20 @@ Above each trace are three numbers from the last 2 seconds: the **offset** of th
 
 The simulator puts a different lead on each channel (lead I, lead II, V1 to V6, each against RA) and gives V3 more hum than the others, so the check has something to find.
 
+### The 12 lead monitor
+
+The **Monitor** tab (`http://localhost:5173/#/ecg/monitor`) reads everything the eight channels allow while the stream runs. With the Placement tab's stickers every channel is one electrode against RA, so all twelve standard leads follow by arithmetic ([`ecg/leads.py`](packages/ecg/src/ecg/leads.py)). The hub computes the rest in [`ecg/monitor.py`](packages/ecg/src/ecg/monitor.py):
+
+- **Heart rate and beats.** Beats are found in all leads together, and each one is compared with the usual one: *normal*, *early with the usual shape* (the pattern of an atrial extra beat), *different shape* (wide or early, the pattern of a ventricular extra beat) or *unclear* (mostly movement). Pauses, couplets and bigeminy are counted.
+- **HRV** from normal-to-normal beats only: SDNN, RMSSD, pNN50, the Poincaré plot, and after 2 minutes LF, HF and the spectrum.
+- **Breathing from the ECG**, without a belt: the heart rate, the size of the QRS and its direction all swing with each breath. A pacer (5.5 to 7 per minute) and a *resonance* number show how smoothly the heart rate follows slow breathing.
+- **Stress and calm**: the last minute against your own baseline. Heart rate up and RMSSD down means more activated. The baseline is a resting check, or the first calm 3 minutes of the session. Notes say when breathing, movement or extra beats make the score unreliable. LF/HF is shown, but not used as a stress index ([`ecg/state.py`](packages/ecg/src/ecg/state.py) says why).
+- **The 12 lead ECG**: the median beat of the last 20 seconds on ECG paper, with PR, QRS, QT, QTc (Fridericia and Bazett), the P, QRS and T axes, and every wave in every lead ([`ecg/morphology.py`](packages/ecg/src/ecg/morphology.py)).
+- **What a doctor would look at**: a systematic reading in plain words, with textbook limits for adults: rate, rhythm, PR, QRS width, axis, voltage, Q waves, R wave progression, ST, T and QTc. It also notices swapped arm stickers ([`ecg/findings.py`](packages/ecg/src/ecg/findings.py)).
+- **Guided tests**, run in the hub so they continue with the page closed: a 3 minute **resting check** (lying right after waking gives the most meaningful day-to-day HRV trend, and the result becomes the stress baseline), a **stand-up test** (heart rate rise and the 30:15 ratio) and **heart rate recovery** after exercise. Results are kept in `recordings/ecg/checks/history.jsonl`, and the resting checks are drawn over the days.
+
+None of this is a diagnosis. Home stickers move, the torso placement changes the limb leads, and the filters change small waves. With chest pain, fainting or a racing heart that does not stop, call a doctor, not this page. With the simulator the page shows a PR interval of about 210 ms: the simulator draws its P wave that early.
+
 ### Recording all channels
 
 The Channels tab also records. Type a label, press **Record all channels**, and press **Stop** when you are done. The hub saves all eight channels, unfiltered, while the live view keeps running, so you can watch the signal you are recording. The list below the button shows every recording, and **CSV** downloads one with the same columns as `pieeg-record`: `t` (the Pi's clock), `n` (sample number), `ch1` to `ch8` in microvolts.
