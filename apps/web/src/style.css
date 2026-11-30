@@ -247,6 +247,269 @@ a.card:focus-visible {
   opacity: 0.5;
 }
 
+/* ECG electrode placement. The stage keeps the dark ground of the figures in both themes:
+   the plaster body is rendered for it. */
+
+.placement {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 1rem;
+  align-items: start;
+}
+
+.placement-stage {
+  position: relative;
+  height: max(480px, calc(100vh - 8.5rem));
+  overflow: hidden;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 40%, #1b1f55, #0b0d33 70%);
+  color: #e8e9f5;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.placement-stage:active {
+  cursor: grabbing;
+}
+
+.placement-stage:focus-visible {
+  outline: 2px solid var(--trace);
+  outline-offset: 2px;
+}
+
+.placement-body {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.placement-ring {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--kind);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--kind) 25%, transparent);
+  pointer-events: none;
+}
+
+.placement-stage button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.placement-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 34px;     /* make_placement_ecg.py lays the labels out for this size */
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--kind);
+  border-radius: 6px;
+  background: #0b0d33e6;
+  font: 600 12.5px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+
+.placement-stage .placement-label {
+  color: var(--kind);
+}
+
+.placement-stage .placement-label.marked,
+.placement-stage .placement-label:focus-visible {
+  background: var(--kind);
+  color: #0b0d33;
+  outline: none;
+}
+
+.placement-views,
+.placement-zoom {
+  position: absolute;
+  display: flex;
+  overflow: hidden;
+  border: 1px solid #ffffff2e;
+  border-radius: 8px;
+  background: #0b0d33cc;
+}
+
+.placement-views {
+  left: 0.75rem;
+  top: 0.75rem;
+}
+
+.placement-zoom {
+  right: 0.75rem;
+  bottom: 0.75rem;
+  flex-direction: column;
+}
+
+.placement-views button,
+.placement-zoom button {
+  display: grid;
+  place-items: center;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0 0.8rem;
+  border: 0;
+  background: none;
+  font-size: 0.875rem;
+}
+
+.placement-zoom button {
+  padding: 0;
+}
+
+.placement-views button:hover,
+.placement-zoom button:hover,
+.placement-views button:focus-visible,
+.placement-zoom button:focus-visible {
+  background: #ffffff1f;
+  outline: none;
+}
+
+.placement-views button.current {
+  background: #e8e9f5;
+  color: #0b0d33;
+}
+
+.placement-hint {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 0.75rem;
+  margin: 0;
+  padding: 0.2rem 0.6rem;
+  border-radius: 8px;
+  background: #0b0d33cc;
+  font-size: 0.8rem;
+  color: #c9cdf0;
+  pointer-events: none;
+}
+
+.placement-list {
+  background: var(--panel);
+  border: 1px solid var(--grid);
+  border-radius: 12px;
+  padding: 1rem;
+}
+
+.placement-list h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.placement-list p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.placement-bodies {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+}
+
+.placement-bodies button {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.placement-bodies button:hover,
+.placement-bodies button:focus-visible {
+  border-color: var(--muted);
+  outline: none;
+}
+
+.placement-bodies button.current {
+  border-color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  font-weight: 600;
+}
+
+.placement-list .placement-body-note {
+  margin-top: 0.6rem;
+}
+
+.placement-list ul {
+  margin: 0.75rem -0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.placement-list li button {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.placement-list li button:hover,
+.placement-list li button:focus-visible {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  outline: none;
+}
+
+.placement-list li button.current {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.placement-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--kind);
+}
+
+.placement-id {
+  font-weight: 600;
+}
+
+.placement-input {
+  justify-self: end;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* The directions: only for the chosen electrode, so the list stays short. */
+.placement-where {
+  display: none;
+  grid-column: 2 / -1;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.placement-list li button.current .placement-where {
+  display: block;
+}
+
+@media (max-width: 860px) {
+  .placement {
+    grid-template-columns: 1fr;
+  }
+  .placement-stage {
+    height: 70vh;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .card {
     transition: none;

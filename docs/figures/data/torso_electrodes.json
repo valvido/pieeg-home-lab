@@ -1,0 +1,199 @@
+{
+ "source": "MakeHuman base mesh and targets (CC0), https://raw.githubusercontent.com/makehumancommunity/makehuman/master/makehuman/data/3dobjs/base.obj",
+ "units": "mm, x to her right, y to the front, z up (origin from the MakeHuman mesh)",
+ "placement": "Mason-Likar: the 12 lead ECG with the limb electrodes on the torso",
+ "bodies": {
+  "woman-small": {
+   "targets": {
+    "macrodetails/caucasian-female-young": 1.0,
+    "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness": 0.5
+   },
+   "landmarks": {
+    "jugular_notch_z": 507.4,
+    "midclavicular_x": 74.0,
+    "height": 1605.4,
+    "nipple_z": 351.3,
+    "breast_fold_z": 304.3
+   },
+   "electrodes": {
+    "RA": [
+     110.96,
+     69.89,
+     480.42
+    ],
+    "LA": [
+     -110.96,
+     69.89,
+     480.42
+    ],
+    "RL": [
+     106.31,
+     97.02,
+     174.06
+    ],
+    "LL": [
+     -106.31,
+     97.02,
+     174.06
+    ],
+    "V1": [
+     23.13,
+     129.39,
+     404.29
+    ],
+    "V2": [
+     -23.13,
+     129.39,
+     404.29
+    ],
+    "V3": [
+     -49.22,
+     151.37,
+     346.29
+    ],
+    "V4": [
+     -75.32,
+     132.03,
+     288.29
+    ],
+    "V5": [
+     -109.64,
+     99.85,
+     288.29
+    ],
+    "V6": [
+     -122.52,
+     58.04,
+     288.29
+    ]
+   }
+  },
+  "woman-large": {
+   "targets": {
+    "macrodetails/caucasian-female-young": 1.0,
+    "breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness": 0.75
+   },
+   "landmarks": {
+    "jugular_notch_z": 507.4,
+    "midclavicular_x": 74.0,
+    "height": 1605.4,
+    "nipple_z": 314.3,
+    "breast_fold_z": 251.3
+   },
+   "electrodes": {
+    "RA": [
+     110.96,
+     69.96,
+     480.42
+    ],
+    "LA": [
+     -110.96,
+     69.96,
+     480.42
+    ],
+    "RL": [
+     106.31,
+     97.02,
+     174.06
+    ],
+    "LL": [
+     -106.31,
+     97.02,
+     174.06
+    ],
+    "V1": [
+     23.13,
+     129.71,
+     404.29
+    ],
+    "V2": [
+     -23.13,
+     129.71,
+     404.29
+    ],
+    "V3": [
+     -49.31,
+     182.66,
+     319.79
+    ],
+    "V4": [
+     -75.49,
+     130.59,
+     235.29
+    ],
+    "V5": [
+     -105.75,
+     99.67,
+     235.29
+    ],
+    "V6": [
+     -117.71,
+     63.23,
+     235.29
+    ]
+   }
+  },
+  "man": {
+   "targets": {
+    "macrodetails/caucasian-male-young": 1.0
+   },
+   "landmarks": {
+    "jugular_notch_z": 613.3,
+    "midclavicular_x": 89.6,
+    "height": 1748.1
+   },
+   "electrodes": {
+    "RA": [
+     134.36,
+     93.01,
+     583.97
+    ],
+    "LA": [
+     -134.36,
+     93.01,
+     583.97
+    ],
+    "RL": [
+     129.06,
+     88.19,
+     270.72
+    ],
+    "LL": [
+     -129.06,
+     88.19,
+     270.72
+    ],
+    "V1": [
+     25.18,
+     135.24,
+     501.08
+    ],
+    "V2": [
+     -25.18,
+     135.24,
+     501.08
+    ],
+    "V3": [
+     -57.37,
+     149.24,
+     477.47
+    ],
+    "V4": [
+     -89.56,
+     147.36,
+     453.86
+    ],
+    "V5": [
+     -140.96,
+     103.01,
+     453.86
+    ],
+    "V6": [
+     -161.14,
+     36.92,
+     453.86
+    ]
+   }
+  }
+ }
+}

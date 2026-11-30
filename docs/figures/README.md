@@ -28,6 +28,27 @@ FIG. 01, 04 and 05 are renders of real geometry at true scale, not drawings:
 | FIG. 05 Wiring | `wiring.png` | Rendered boards, PiEEG docs (header order), register values written by PiEEG Server 0.49.0, ADS1299 datasheet |
 | FIG. 06 Pi header | `header.png` | PiEEG docs (Electrodes & Pinout), PiEEG Server 0.49.0 (`profiles.py`, `hardware.py`), ADS1299 datasheet |
 
+## The bodies in the dashboard
+
+The ECG dashboard's Placement tab (`apps/web`, `#/ecg/placement`) shows the same kind of render: three bodies from the head to the hips, each with the ten stickers of the Mason–Likar placement at true size. The bodies are MakeHuman's base mesh with its own shape targets (CC0 like the mesh): a woman with smaller breasts, a woman with larger breasts, and a man.
+
+```bash
+python make_placement_ecg.py         # about four minutes
+```
+
+It reads `data/torso_<body>.npz` and `data/torso_electrodes.json` (written by `extract_reference_data.py`, which downloads the targets it needs) and writes four views per body (front, both front quarters, left side) and `views.json`, the position of every sticker in every view, to `apps/web/src/projects/ecg/placement/`. The page draws its labels from that file, so they stay on the stickers at every zoom.
+
+The electrodes are set by the landmarks a person uses to find them, and the landmarks are found on each body by rule: the jugular notch where the front of the neck turns onto the breastbone, the mid-clavicular line from the shoulder joint, the fold under the breast where the skin stops running back to the chest wall.
+
+- RA, LA: the hollow below each collarbone.
+- V1, V2: the 4th intercostal space at both edges of the breastbone.
+- V4: the 5th intercostal space on the mid-clavicular line. Where a breast lies over it, on the chest wall just under the fold, which is the clinical convention (SCST, *Recording a standard 12-lead electrocardiogram*).
+- V5, V6: the anterior and the mid-axillary line at the height of V4.
+- V3: half way between V2 and V4, wherever that falls. On the two women that is the inner part of the breast.
+- RL, LL: the lower abdomen on the anterior axillary line.
+
+The heights along the breastbone are the proportions of an adult chest scaled with each body's height, not measurements of a person.
+
 ## Measured or approximate
 
 - **Head**: MakeHuman's base mesh (CC0), an average adult, scaled to mm. Nasion to inion over the top: 361 mm.

@@ -32,3 +32,4 @@ recordings/
 # Figure sources that are downloaded, not kept in the repository
 docs/figures/data/*.dxf
 docs/figures/data/*.obj
+docs/figures/data/makehuman_targets/

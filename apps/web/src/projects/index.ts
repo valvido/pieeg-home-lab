@@ -1,8 +1,16 @@
 import type { ComponentType } from "react";
 import { BicepsFlexed, Brain, HeartPulse, type LucideIcon } from "lucide-react";
 import { EcgPage } from "./ecg/EcgPage";
+import { PlacementPage } from "./ecg/PlacementPage";
 
 export type Waveform = "ecg" | "eeg" | "emg";
+
+/** A further page of a dashboard, at #/<project id>/<tab id>. */
+export type Tab = {
+  id: string;
+  name: string;
+  page: ComponentType;
+};
 
 /**
  * One dashboard on the start page. A project without `page` is shown as
@@ -17,6 +25,7 @@ export type Project = {
   waveform: Waveform;
   color: string;         // CSS variable from style.css
   page?: ComponentType;
+  tabs?: Tab[];          // shown next to the dashboard itself ("Live") in the top bar
 };
 
 export const PROJECTS: Project[] = [
@@ -29,6 +38,9 @@ export const PROJECTS: Project[] = [
     waveform: "ecg",
     color: "--ecg",
     page: EcgPage,
+    tabs: [
+      { id: "placement", name: "Placement", page: PlacementPage },
+    ],
   },
   {
     id: "eeg",

@@ -12,6 +12,9 @@ has a published source. Run once; make_figures.py only reads the JSON files it w
    output3.xlsx, channel 8, 1 to 40 Hz, where it shows a clear alpha rhythm.
 4. The head: the MakeHuman base mesh (CC0, github.com/makehumancommunity/makehuman), head and
    neck only, smoothed, with the 10-20 electrodes registered onto it from the montage in 1.
+5. The torsos for the dashboard's ECG placement tab: the same mesh from the head to the hips as a
+   woman with smaller breasts, a woman with larger breasts and a man (MakeHuman's own shape targets),
+   each with the ten electrodes of the Mason-Likar placement set on it by anatomical landmarks.
 """
 
 import json
@@ -263,6 +266,185 @@ def bust_model():
     print(f"bust: {len(m.vertices)} vertices, {len(m.faces)} faces, {cap.sum()} on the cuts")
 
 
+# ---------------------------------------------------------------- torsos with the 12 lead ECG electrodes
+TARGETS_URL = "https://raw.githubusercontent.com/makehumancommunity/makehuman/master/makehuman/data/targets/"
+_SHAPE = "macrodetails/caucasian-{}-young"
+_BREAST = "breast/female-young-averagemuscle-averageweight-{}-averagefirmness"
+# Each body is MakeHuman's base mesh plus its own shape targets (CC0 like the mesh), with a weight each.
+TORSOS = {
+    "woman-small": {"breasts": True, "targets": {_SHAPE.format("female"): 1.0, _BREAST.format("mincup"): 0.5}},
+    "woman-large": {"breasts": True, "targets": {_SHAPE.format("female"): 1.0, _BREAST.format("maxcup"): 0.75}},
+    "man": {"breasts": False, "targets": {_SHAPE.format("male"): 1.0}},
+}
+# Proportions of an adult chest, in mm on a body 1666 mm tall, scaled with the body's height.
+NOTCH_TO_V1 = 107.0      # jugular notch down to the 4th intercostal space at the breastbone
+V1_TO_V4 = 45.0          # from there down to the 5th intercostal space on the mid-clavicular line
+NOTCH_TO_LIMB = 28.0     # jugular notch down to the hollow below the collarbone
+STERNUM_EDGE = 24.0      # V1 and V2: centre of the sticker, from the midline
+UNDER_FOLD = 16.0        # V4 under a breast: centre of the 26 mm sticker below the fold, not scaled
+
+
+def makehuman_body(targets):
+    """The base mesh with shape targets applied: vertices in mm (x to her right, y to the front, z up),
+    the faces of every group, and the centre of every joint helper."""
+    import collections
+    import numpy as np
+    path = DATA / "makehuman_base.obj"
+    if not path.exists():
+        urllib.request.urlretrieve(MAKEHUMAN_URL, path)
+    verts, groups, g = [], collections.defaultdict(list), None
+    for line in path.read_text().splitlines():
+        if line.startswith("v "):
+            verts.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("g "):
+            g = line.split()[1]
+        elif line.startswith("f "):
+            groups[g].append([int(t.split("/")[0]) - 1 for t in line.split()[1:]])
+    v = np.array(verts)
+    for name, weight in targets.items():
+        file = DATA / "makehuman_targets" / (name.split("/")[-1] + ".target")
+        if not file.exists():
+            file.parent.mkdir(exist_ok=True)
+            urllib.request.urlretrieve(TARGETS_URL + name + ".target", file)
+        for line in file.read_text().splitlines():      # vertex number and its offset
+            if line.strip() and not line.startswith("#"):
+                t = line.split()
+                v[int(t[0])] += weight * np.array([float(x) for x in t[1:4]])
+    V = np.c_[-v[:, 0], v[:, 2], v[:, 1]] * 100            # MakeHuman: x = her left, y up, z forward, dm
+    joints = {k[6:]: V[sorted({i for f in fs for i in f})].mean(0) for k, fs in groups.items() if k.startswith("joint-")}
+    return V, groups, joints
+
+
+def torso_model(name):
+    """One body of TORSOS from the head to the hips: two Loop subdivisions, the arms cut by a vertical
+    plane and the hips by a horizontal one, every cut closed like a plaster cast. On it the ten
+    electrodes of the Mason-Likar placement (the 12 lead ECG with the limb electrodes moved onto the
+    torso), each set by the landmarks a person uses to find it:
+
+        RA, LA   the hollow below the outer third of each collarbone
+        RL, LL   lower abdomen on the anterior axillary line, between the lowest rib and the hip bone
+        V1, V2   4th intercostal space, right and left edge of the breastbone
+        V4       5th intercostal space on the left mid-clavicular line. Where a breast lies over it:
+                 under the breast, on the chest wall just below the fold (the clinical convention)
+        V6       left mid-axillary line at the height of V4: the outline's point at half the chest depth
+        V5       left anterior axillary line at the height of V4: half way along the skin from V4 to V6
+        V3       half way between V2 and V4, wherever that falls: with breasts, on the breast
+
+    The landmarks are found on each body by rule (see the code). The heights along the breastbone
+    are proportions of an adult chest scaled with the body's height, not measured on a person."""
+    import numpy as np
+    import trimesh
+    spec = TORSOS[name]
+    V, groups, joints = makehuman_body(spec["targets"])
+    tris = np.array([[f[0], f[i], f[i + 1]] for g in ("body", "helper-l-eye", "helper-r-eye")
+                     for f in groups[g] for i in range(1, len(f) - 1)])
+    body = V[np.unique([i for f in groups["body"] for i in f])]
+    scale = np.ptp(body[:, 2]) / 1666.0                         # the proportions above are for 1666 mm
+    crotch = body[np.abs(body[:, 0]) < 2][:, 2].min()
+    hip_cut = crotch + 26.0                                     # just above the legs
+    shoulder = abs(joints["l-shoulder"][0])                     # centre of the shoulder joint
+    arm_cut, midclavicular = 1.38 * shoulder, 0.476 * shoulder
+    m = trimesh.Trimesh(V, tris[V[tris].min(axis=1)[:, 2] > crotch - 100], process=True)
+    m.remove_unreferenced_vertices()
+    for _ in range(2):
+        vv, ff = trimesh.remesh.subdivide_loop(m.vertices, m.faces, iterations=1)
+        m = trimesh.Trimesh(vv, ff, process=True)
+    cuts = []
+    for side in (1, -1):      # trimesh cannot close a cut that only some faces take part in: a fan does it
+        o, n = np.array([side * arm_cut, 0, 0]), np.array([-side * 1.0, 0, 0])
+        arm = np.flatnonzero(m.triangles_center[:, 0] * side > 0.8 * arm_cut)
+        m = trimesh.intersections.slice_mesh_plane(m, n, o, cap=False, face_index=arm)
+        m = trimesh.Trimesh(m.vertices, m.faces, process=True)
+        Vm, Fm = np.array(m.vertices), np.array(m.faces)
+        E = np.sort(np.r_[Fm[:, [0, 1]], Fm[:, [1, 2]], Fm[:, [2, 0]]], axis=1)
+        edge, count = np.unique(E, axis=0, return_counts=True)
+        rim = edge[count == 1]
+        rim = rim[(np.abs((Vm[rim] - o) @ n) < 1e-5).all(axis=1)]
+        fan = np.c_[np.full(len(rim), len(Vm)), rim]
+        Vm = np.r_[Vm, [Vm[np.unique(rim)].mean(0)]]
+        flip = np.cross(Vm[fan[:, 1]] - Vm[fan[:, 0]], Vm[fan[:, 2]] - Vm[fan[:, 0]]) @ n > 0
+        fan[flip] = fan[flip][:, [0, 2, 1]]
+        m = trimesh.Trimesh(Vm, np.r_[Fm, fan], process=False)
+        cuts.append((n, o))
+    m = m.slice_plane([0, 0, hip_cut], [0, 0, 1], cap=True)
+    cuts.append((np.array([0, 0, 1.0]), np.array([0, 0, hip_cut])))
+    C, fn = m.triangles_center, m.face_normals
+    cap = np.zeros(len(m.faces), bool)
+    for n, o in cuts:
+        cap |= (np.abs((C - o) @ n) < 0.05) & (fn @ n < -0.99)
+    V, F = np.array(m.vertices), np.array(m.faces)
+    chest = V[V[:, 1] > joints["l-shoulder"][1]]                # the front half
+
+    def front_y(x, z, r=5.0):
+        s = chest[(np.abs(chest[:, 0] - x) < r) & (np.abs(chest[:, 2] - z) < r)]
+        return s[:, 1].max() if len(s) else np.nan
+
+    def front(x, z):
+        """The skin at (x, z), seen from the front."""
+        return np.array([x, front_y(x, z), z])
+
+    def left_side(z):
+        """The torso's outline at height z on her left, from the mid-clavicular line round to the
+        mid-axillary line, and the length along it."""
+        loops = m.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1]).discrete
+        P = max(loops, key=lambda P: np.ptp(P[:, 0]) * (P[:, 0].min() < 0 < P[:, 0].max()))
+        half = (P[:, 1].min() + P[:, 1].max()) / 2
+        L = P[P[:, 0] < 0]
+        L = L[np.argsort(np.arctan2(-L[:, 0], L[:, 1] - half))]      # from the front round to the back
+        a = np.argmin(np.abs(L[:, 0] + midclavicular) + 1e3 * (L[:, 1] < half))
+        b = np.argmin(np.abs(L[:, 1] - half) + 1e3 * (L[:, 0] > -0.7 * midclavicular))
+        seg = L[a:b + 1]
+        return seg, np.r_[0, np.cumsum(np.linalg.norm(np.diff(seg, axis=0), axis=1))]
+
+    # Jugular notch: down the front of the neck on the midline, where the skin turns forward onto
+    # the breastbone (5 mm in front of the neck's deepest point).
+    zs = np.arange(joints["neck"][2] + 10, joints["neck"][2] - 110, -1.0)
+    ys = np.array([front_y(0, z, 3.0) for z in zs])
+    deepest = np.nanargmin(ys)
+    notch = zs[deepest + np.argmax(ys[deepest:] > ys[deepest] + 5)]
+    v1_z = notch - NOTCH_TO_V1 * scale
+    v4_z = v1_z - V1_TO_V4 * scale
+    marks = {"jugular_notch_z": notch, "midclavicular_x": midclavicular, "height": np.ptp(body[:, 2])}
+    if spec["breasts"]:
+        # The breast on the mid-clavicular line: its tip is the point furthest forward. Below it the
+        # skin runs back to the chest wall, fastest on the underside. The fold is where, below that
+        # steepest part, it stops running back.
+        zs = np.arange(v1_z, v1_z - 220 * scale, -1.0)
+        ys = np.array([front_y(-midclavicular, z, 4.0) for z in zs])
+        tip = np.nanargmax(ys)
+        back = ys[tip:-6] - ys[tip + 6:]                         # how far the skin runs back over 6 mm
+        steepest = np.nanargmax(back)
+        fold = zs[tip + steepest + np.argmax(back[steepest:] < 1.5)]
+        marks.update(nipple_z=zs[tip], breast_fold_z=fold)
+        v4_z = min(v4_z, fold - UNDER_FOLD)
+    limb_z = joints["pelvis"][2] + 0.42 * (joints["spine-1"][2] - joints["pelvis"][2])
+    edge = STERNUM_EDGE * scale
+    pos = {"RA": front(1.5 * midclavicular, notch - NOTCH_TO_LIMB * scale),
+           "LA": front(-1.5 * midclavicular, notch - NOTCH_TO_LIMB * scale),
+           "V1": front(edge, v1_z), "V2": front(-edge, v1_z)}
+    seg, s = left_side(v4_z)
+    pos["V4"], pos["V5"], pos["V6"] = seg[0], seg[np.searchsorted(s, s[-1] / 2)], seg[-1]
+    pos["V3"] = front(*((pos["V2"][[0, 2]] + pos["V4"][[0, 2]]) / 2))
+    seg, s = left_side(limb_z)
+    pos["LL"] = seg[np.searchsorted(s, s[-1] / 2)]
+    pos["RL"] = pos["LL"] * [-1, 1, 1]
+    np.savez_compressed(DATA / f"torso_{name}.npz", V=V.astype(np.float32), F=F.astype(np.int32), cap=cap)
+    print(f"torso {name}: {len(V)} vertices, {len(F)} faces, {cap.sum()} on the cuts,",
+          {k: round(float(v), 1) for k, v in marks.items()}, "V1", round(v1_z, 1), "V4", round(v4_z, 1),
+          "limb", round(limb_z, 1), "hip", round(hip_cut, 1))
+    return {"targets": spec["targets"], "landmarks": {k: round(float(v), 1) for k, v in marks.items()},
+            "electrodes": {k: [round(float(x), 2) for x in pos[k]]
+                           for k in ("RA", "LA", "RL", "LL", "V1", "V2", "V3", "V4", "V5", "V6")}}
+
+
+def torso_models():
+    out = {"source": "MakeHuman base mesh and targets (CC0), " + MAKEHUMAN_URL,
+           "units": "mm, x to her right, y to the front, z up (origin from the MakeHuman mesh)",
+           "placement": "Mason-Likar: the 12 lead ECG with the limb electrodes on the torso",
+           "bodies": {name: torso_model(name) for name in TORSOS}}
+    (DATA / "torso_electrodes.json").write_text(json.dumps(out, indent=1))
+
+
 if __name__ == "__main__":
     DATA.mkdir(exist_ok=True)
     electrodes()
@@ -270,4 +452,5 @@ if __name__ == "__main__":
     hero_trace()
     head_model()
     bust_model()
+    torso_models()
     print("wrote", *sorted(p.name for p in DATA.glob("*.json")))

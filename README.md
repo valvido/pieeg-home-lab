@@ -310,6 +310,14 @@ The two lights at the top of the ECG page say whether the page reaches the hub a
 
 With the real board the ECG lead goes on channel 1, and the safety rule is the same as for EEG: battery only, see [docs/safety.md](docs/safety.md).
 
+### Where the stickers go
+
+The **Placement** tab of the ECG dashboard (`http://localhost:5173/#/ecg/placement`) shows where the ten stickers of a 12 lead ECG go in the Mason–Likar placement, where the arm and leg electrodes sit on the torso. Choose the body that is closest to yours: a woman with smaller breasts, a woman with larger breasts, or a man. Each is rendered like the head in FIG. 04, from the front, both front quarters and the left. Scroll or pinch to zoom, drag to move, and choose an electrode in the list to zoom in on it and read how to find the spot. It needs neither the hub nor the PiEEG.
+
+With breasts, V4, V5 and V6 go under the left breast on the chest wall, and V3 stays half way between V2 and V4 even if that is on the breast. That is the usual clinical convention; the two women show it.
+
+The list also says which input of the PiEEG-8 each sticker is meant for (RA on REF, RL on BIAS, the other eight on channels 1 to 8). The live page reads one channel only, the one set in `configs/ecg.yaml`: with this placement that is channel 1, LA against RA, which is lead I.
+
 ### How it fits together
 
 ```
