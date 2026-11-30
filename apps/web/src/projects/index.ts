@@ -1,9 +1,12 @@
-import type { ComponentType } from "react";
+import { lazy, type ComponentType } from "react";
 import { BicepsFlexed, Brain, HeartPulse, type LucideIcon } from "lucide-react";
 import { EcgPage } from "./ecg/EcgPage";
 import { ChannelsPage } from "./ecg/ChannelsPage";
 import { PlacementPage } from "./ecg/PlacementPage";
 import { MonitorPage } from "./ecg/monitor/MonitorPage";
+// The 3D tabs bring three.js along: it is only loaded when one of them is opened
+const VectorPage = lazy(() => import("./ecg/heart/VectorPage").then((m) => ({ default: m.VectorPage })));
+const HeartPage = lazy(() => import("./ecg/heart/HeartPage").then((m) => ({ default: m.HeartPage })));
 
 export type Waveform = "ecg" | "eeg" | "emg";
 
@@ -44,6 +47,8 @@ export const PROJECTS: Project[] = [
       { id: "placement", name: "Placement", page: PlacementPage },
       { id: "channels", name: "Channels", page: ChannelsPage },
       { id: "monitor", name: "Monitor", page: MonitorPage },
+      { id: "vector", name: "Vector", page: VectorPage },
+      { id: "heart", name: "Heart", page: HeartPage },
     ],
   },
   {

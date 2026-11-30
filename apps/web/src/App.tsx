@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Home } from "./Home";
 import { PROJECTS } from "./projects";
 
@@ -36,7 +36,7 @@ export function App() {
           </nav>
         )}
       </header>
-      <main>{Page ? <Page /> : <Home />}</main>
+      <main>{Page ? <Suspense fallback={null}><Page /></Suspense> : <Home />}</main>
     </>
   );
 }
