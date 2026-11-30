@@ -66,6 +66,7 @@ export type Baseline = {
   breathing: number | null;
   source: "resting check" | "provisional";
   before_profile?: boolean;
+  basis?: "beats" | "atria";
   posture?: string | null;
   at?: string;
 };
@@ -117,6 +118,17 @@ export type Summary = {
     freq_window_s: number;
     poincare: [number, number][];
     note: string | null;
+    basis: "beats" | "atria";
+  };
+  /** The sinus node from the P waves (packages/ecg/src/ecg/atria.py): with a complete AV block it stands in for the beats. */
+  atrial: {
+    used: boolean;
+    why_not: string | null;
+    rate: number | null;
+    rmssd_ms: number | null;
+    sdnn_ms: number | null;
+    n: number;
+    found_share: number | null;
   };
   breathing: {
     rate: number | null;
@@ -140,6 +152,7 @@ export type Summary = {
     reliable: boolean;
     notes: string[];
     paced_off?: boolean;
+    basis?: "beats" | "atria";
   };
   pacing: Pacing;
   protocol: TestState | null;

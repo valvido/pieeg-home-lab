@@ -158,8 +158,9 @@ def test_complete_block_without_a_pacemaker_is_a_doctor_finding():
 # ---- every reading, read for pacing ------------------------------------------------------
 
 def test_paced_beats_give_no_false_checks_and_hrv_and_stress_switch_off():
+    """A slow sinus node: its P waves say little about the nervous system, so nothing stands in."""
     x, _ = simulated(200, av="independent", site="rv")
-    m, s, r = monitor_of(x)
+    m, s, r = monitor_of(x, profile={"has_pacemaker": True, "reason": "sinus-node"})
     checks = levels(r, "check")
     assert not checks, checks          # no wide QRS, Q wave, ST, long QT or PVC check from paced beats
     titles = [f["title"] for f in r["findings"]]
@@ -174,6 +175,110 @@ def test_paced_beats_give_no_false_checks_and_hrv_and_stress_switch_off():
     b = s["breathing"]
     assert "rsa" not in b["by_method"] and b["resonance"] is None and b["paced_note"]
     assert m.baseline is None           # no provisional baseline from paced stretches
+    assert not s["atrial"]["used"] and "slow sinus node" in s["atrial"]["why_not"]
+
+
+# ---- a complete AV block: the sinus node, read from the P waves ---------------------------
+
+AV_BLOCK = {"has_pacemaker": True, "reason": "av-block", "mode": "VVI"}
+
+
+def truth_of(heart, t0, t1):
+    from ecg.hrv import normal_intervals, time_domain
+    p = np.array([t for t, k in heart.events if k == "P" and t0 < t <= t1])
+    pp = np.diff(p)
+    return time_domain(pp, normal_intervals(pp))
+
+
+@pytest.mark.parametrize("site", ["lbb", "his", "rv"])
+def test_with_an_av_block_hrv_and_stress_come_from_the_p_waves(site):
+    x, heart = simulated(300, av="independent", site=site)
+    m, s, r = monitor_of(x, profile=AV_BLOCK)
+    a, truth = s["atrial"], truth_of(heart, 210, 300)
+    assert a["used"] and a["found_share"] >= 0.5
+    assert a["rate"] == pytest.approx(truth["mean_hr"], abs=1.0)
+    hrv = s["hrv"]
+    assert hrv["basis"] == "atria" and "P waves" in hrv["note"] and hrv["window_s"] == 90
+    assert hrv["rmssd_ms"] == pytest.approx(truth["rmssd_ms"], rel=0.2)
+    assert hrv["sdnn_ms"] == pytest.approx(truth["sdnn_ms"], rel=0.2)
+    assert m.baseline["basis"] == "atria" and m.baseline["source"] == "provisional"
+    st = s["state"]
+    assert st["available"] and st["basis"] == "atria" and st["level"] == "baseline"   # a calm, unchanged heart
+    assert not st.get("paced_off")
+    b = s["breathing"]
+    assert b["resonance"] is not None and "rsa" in b["by_method"] and "P waves" in b["paced_note"]
+    assert s["hr"] == pytest.approx(60, abs=1)          # the ventricles stay at the device's rate
+
+
+def test_a_stressed_sinus_node_raises_the_score_though_the_ventricles_dont_follow():
+    x, _ = simulated(330, av="independent", site="rv", stress_at=220)
+    m, s, r = monitor_of(x, profile=AV_BLOCK)
+    st = s["state"]
+    assert st["available"] and st["basis"] == "atria" and st["level"] == "high"
+    assert st["hr_delta"] == pytest.approx(15, abs=3)
+    assert s["hr"] == pytest.approx(60, abs=1)
+
+
+def test_the_p_waves_stand_in_only_when_they_show_the_sinus_node():
+    x, _ = simulated(150, av="af", site="rv")
+    m, s, _ = monitor_of(x, profile={**AV_BLOCK, "reason": None})
+    assert not s["atrial"]["used"] and "fibrillate" in s["atrial"]["why_not"]
+    x, _ = simulated(150, av="tracked", site="rv", spikes=True)
+    m, s, _ = monitor_of(x, profile={"has_pacemaker": True, "mode": "DDD"})
+    assert not s["atrial"]["used"]                       # the ventricles follow the atria anyway
+
+
+def test_the_atrial_rhythm_merges_looks_and_skips_hidden_p_waves():
+    from ecg.atria import AtrialRhythm
+    a = AtrialRhythm()
+    p = np.arange(0.0, 60.0, 0.8)
+    seen = np.delete(p, np.arange(3, len(p), 4))          # every fourth P wave hidden under a QRS
+    a.add(seen[seen < 32], 0, 32)
+    a.add(seen[seen > 28] + 0.002, 28, 60)                # an overlapping look: the same P waves again
+    assert len(a.times) == len(seen)
+    end, pp, normal = a.intervals()
+    assert np.allclose(pp[normal], 0.8, atol=0.003) and not normal[pp > 1.2].any()
+    assert a.hr(0, 60) == pytest.approx(75, abs=0.5)
+    assert a.found_share(0, 60) == pytest.approx(0.75, abs=0.05)
+    assert a.stats(0, 60)["share_normal"] == 1.0         # unseen is not irregular
+
+
+def test_the_guided_tests_run_on_the_p_waves_with_an_av_block():
+    from ecg import state
+    from ecg.protocols import ATRIA_NOTE
+
+    class FakeAtria(FakeMonitor):   # what AtrialRhythm gives: the readings of FakeMonitor, from P waves
+        def baseline_from(self, t0, t1):
+            b = state.baseline_from(self, t0, t1)
+            return None if b is None else {**b, "basis": "atria"}
+
+    class Blocked:
+        pacing = {"paced": True, "kind": "VVI", "rate_response": False}
+        atria_used = True
+
+        def __init__(self, rate, seconds):
+            self.atria = FakeAtria(rate, seconds)
+
+    o = Orthostatic(0.0).result(Blocked(lambda t: 60.0 if t < 150 else 78 + 17 * np.exp(-(t - 150) / 20), 340))
+    assert o["ok"] and o["basis"] == "atria" and o["notes"][0] == ATRIA_NOTE and "device" not in o
+    assert o["rise_bpm"] == pytest.approx(34, abs=4) and o["ratio_30_15"] > 1.04
+    rest = Resting(0.0).result(Blocked(lambda t: 70.0, 200))
+    assert rest["ok"] and rest["basis"] == "atria" and rest["rmssd_ms"] is not None
+    m = Monitor(EcgConfig(), FS)
+    m.protocol, m.now = Resting(0.0), 200.0
+    m.protocol.result = lambda _: dict(rest)
+    m._run_protocol(200.0)
+    assert m.baseline["basis"] == "atria" and m.baseline["source"] == "resting check"
+
+
+def test_a_baseline_is_only_compared_with_the_same_kind_of_reading():
+    from ecg import state
+    base = {"hr": 62.0, "rmssd_ms": 45.0, "ln_rmssd": float(np.log(45.0)), "ln_rmssd_sd": 0.15, "hr_sd": 2.5,
+            "breathing": 14.0, "basis": "beats"}
+    out = state.score({"hr": 62, "rmssd_ms": 45, "n_normal": 60}, base, 14, 0, basis="atria")
+    assert not out["available"] and "can't be compared" in out["notes"][0]
+    rate_only = state.score({"hr": 77, "rmssd_ms": None, "n_normal": 0}, {**base, "basis": "atria"}, 14, 0, basis="atria")
+    assert rate_only["available"] and rate_only["level"] == "high" and not rate_only["reliable"]
 
 
 def test_own_and_fusion_beats_are_told_apart_and_never_called_pvcs():

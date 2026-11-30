@@ -29,6 +29,10 @@ measure the device when it paces at a fixed rate ("not meaningful"); with rate r
 they show the device's response; with a device that follows the atria they show the
 person's own sinus node, passed on. None of them gives a "weak response" or "slow
 recovery" verdict that is really the device's programming.
+
+With a complete AV block and a ventricular pacemaker the sinus node still answers the
+nervous system: when the monitor reads it from the P waves (m.atria_used, atria.py), every
+test runs as without a pacemaker on the P waves instead of the beats, and says so.
 """
 
 import numpy as np
@@ -70,6 +74,23 @@ def _pacing(m):
     return ctx if ctx and ctx.get("paced") else None
 
 
+def _atria(m):
+    """The P waves, when they stand in for the beats (a complete AV block, atria.py)."""
+    return m.atria if getattr(m, "atria_used", False) and getattr(m, "atria", None) is not None else None
+
+
+ATRIA_NOTE = ("Read from your P waves: your sinus node, which still follows your nervous system. The AV block keeps "
+              "it from the ventricles, which beat at the pacemaker's rate.")
+
+
+def _on_atria(test, m):
+    """Run the test on the P waves, as for a heart without a pacemaker."""
+    out = test.result(m.atria)
+    out.update(basis="atria", paced=True)
+    out["notes"].insert(0, ATRIA_NOTE)
+    return out
+
+
 def _device(ctx) -> str:
     """What a heart rate change means with this pacemaker: fixed, rate-response or tracking."""
     if ctx.get("kind") == "tracking":
@@ -98,6 +119,8 @@ class Resting(Protocol):
         return "measure", f"Measuring. Stay still, {posture}, and breathe normally."
 
     def result(self, m):
+        if _atria(m):
+            return _on_atria(self, m)
         out = {"kind": self.kind, "posture": self.options.get("posture", "sitting"), "ok": False, "notes": []}
         ctx = _pacing(m)
         if ctx:
@@ -135,6 +158,8 @@ class Orthostatic(Protocol):
         return "standing", "Stand still and relaxed. Sit down at once if you feel dizzy."
 
     def result(self, m):
+        if _atria(m):
+            return _on_atria(self, m)
         stand = self.start + self.LIE
         lying = m.stats(self.start + 30, stand - 10)
         out = {"kind": self.kind, "ok": False, "notes": []}
@@ -181,6 +206,8 @@ class Recovery(Protocol):
         return "recover", "Stand still or walk slowly, keep the stickers still. Don't sit or lie down."
 
     def result(self, m):
+        if _atria(m):
+            return _on_atria(self, m)
         t = self.start
         out = {"kind": self.kind, "ok": False, "notes": []}
         before = [v for v in (m.hr(a, a + 5) for a in np.arange(t - 15, t, 1.0)) if v]

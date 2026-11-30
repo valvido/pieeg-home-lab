@@ -103,10 +103,12 @@ export function MonitorPage() {
         <Stat label="Breathing" value={s?.breathing.rate?.toFixed(0)} unit="/min"
           sub={s?.breathing.clarity != null ? clarityWords(s.breathing.clarity) : "from the ECG, needs a minute"} />
         <Stat label="HRV (RMSSD)" value={paced && s?.hrv.rmssd_ms == null ? "Off" : s?.hrv.rmssd_ms?.toFixed(0)} unit="ms"
-          sub={paced ? (s?.hrv.rmssd_ms == null ? "paced rhythm: not meaningful" : "own beats only")
+          sub={s?.hrv.basis === "atria" ? "from your P waves (sinus node)" : paced ? (s?.hrv.rmssd_ms == null ? "paced rhythm: not meaningful" : "own beats only")
             : s?.hrv.sdnn_ms != null ? `SDNN ${s.hrv.sdnn_ms.toFixed(0)} ms` : "needs 20 clean beats"} />
         <Stat label="State" value={s?.state.paced_off ? "Off" : s?.state.available ? levelWord(s.state.level) : null}
-          sub={s?.state.paced_off ? "the pacemaker sets the rate" : s?.state.available ? (s.state.reliable ? "against your baseline" : "uncertain, see below") : "no baseline yet"} />
+          sub={s?.state.paced_off ? "the pacemaker sets the rate" : s?.state.available
+            ? (s.state.reliable ? (s.state.basis === "atria" ? "from your P waves, against your baseline" : "against your baseline") : "uncertain, see below")
+            : "no baseline yet"} />
         <Stat label="Rhythm" value={rhythmWord(report, s)}
           sub={s ? `${s.rhythm.counts.V + s.rhythm.counts.S} extra beat(s) in the last minute` : ""} />
         {paced && (
@@ -140,7 +142,9 @@ export function MonitorPage() {
         <section>
           <h2>Stress and calm</h2>
           <p className="muted">
-            The last minute against your baseline: heart rate up and RMSSD down means more activated.
+            {s?.state.basis === "atria"
+              ? "Your sinus node, read from the P waves, against a baseline of the same: its rate up and RMSSD down means more activated. The AV block keeps it from the ventricles, but not from your nervous system."
+              : "The last minute against your baseline: heart rate up and RMSSD down means more activated."}
             {s?.baseline && ` Baseline: ${s.baseline.source === "provisional" ? "the first calm 3 minutes of this session (provisional)" : `resting check${s.baseline.posture ? `, ${s.baseline.posture}` : ""}${s.baseline.at ? `, ${new Date(s.baseline.at).toLocaleString()}` : ""}`}, HR ${s.baseline.hr.toFixed(0)}, RMSSD ${s.baseline.rmssd_ms.toFixed(0)} ms.`}
           </p>
           {!s?.state.paced_off && <Gauge score={s?.state.score ?? null} muted={!s?.state.reliable} />}
@@ -176,7 +180,7 @@ export function MonitorPage() {
               xFormat={(x) => (Math.abs(x) < 1 ? "now" : `${x.toFixed(0)} s`)} yFormat={() => ""}
               describe={(x) => `${(-x).toFixed(0)} s ago`} colorVar="--eeg" />
           )}
-          {s?.breathing.paced_note ? (
+          {s?.breathing.paced_note && s.breathing.resonance == null ? (
             <p className="note"><Info size={14} aria-hidden="true" /> {s.breathing.paced_note} The breathing pacer is hidden for the same reason.</p>
           ) : (
             <>
@@ -185,6 +189,7 @@ export function MonitorPage() {
                 <span>Resonance <b>{s?.breathing.resonance != null ? `${Math.round(s.breathing.resonance * 100)} %` : "–"}</b></span>
               </div>
               <Pacer resonance={s?.breathing.resonance ?? null} />
+              {s?.breathing.paced_note && <p className="note"><Info size={14} aria-hidden="true" /> {s.breathing.paced_note}</p>}
             </>
           )}
         </section>
@@ -298,7 +303,7 @@ export function MonitorPage() {
               </div>
               <AxisDial qrs={shown.measure.axis_deg.qrs} p={shown.measure.axis_deg.p} t={shown.measure.axis_deg.t} />
             </div>
-            {paced && <PWavePanel pacing={pacing!} />}
+            {paced && <PWavePanel pacing={pacing!} atrial={s?.atrial ?? null} />}
             <LeadTable report={shown} />
           </>
         ) : (
@@ -447,7 +452,7 @@ function axisText(v: number | null) {
 }
 
 /** The P waves, found apart from the QRS: the atrial rate, and the AV delay only when it is fixed. */
-function PWavePanel({ pacing }: { pacing: Pacing }) {
+function PWavePanel({ pacing, atrial }: { pacing: Pacing; atrial: Summary["atrial"] | null }) {
   return (
     <div className="p-panel">
       <div className="chart-title">P waves, found on their own</div>
@@ -459,7 +464,17 @@ function PWavePanel({ pacing }: { pacing: Pacing }) {
         <Num label="Atria and ventricles" v={avWords(pacing)} />
         <Num label="AV delay" v={pacing.av === "fixed" ? pacing.av_delay_ms : null} unit="ms"
           hint="Shown only when every P wave is followed by a paced beat after the same delay" />
+        <Num label="Sinus RMSSD" v={atrial?.rmssd_ms} unit="ms" hint="Beat to beat change of the P to P distances, last 90 s" />
+        <Num label="P waves seen" v={atrial?.found_share != null ? `${Math.round(atrial.found_share * 100)}` : null} unit="%"
+          hint="The others fall on a paced QRS and can't be seen" />
       </div>
+      {atrial?.used && (
+        <p className="paced-note">
+          Your sinus node still follows your nervous system: HRV, the stress score and the guided tests are read from these
+          P waves instead of the paced beats.
+        </p>
+      )}
+      {atrial && !atrial.used && atrial.why_not && <p className="paced-note">{atrial.why_not}</p>}
     </div>
   );
 }

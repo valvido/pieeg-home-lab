@@ -36,6 +36,7 @@ import numpy as np
 
 from biosignal import Bandpass, Chain, Chunk, Notch
 from ecg import findings, morphology, pacing, respiration
+from ecg.atria import MIN_FOUND, AtrialRhythm
 from ecg import state as stress
 from ecg.beats import BeatDetector
 from ecg.config import EcgConfig
@@ -62,6 +63,7 @@ SHAPE_CORR = 0.90
 TEMPLATE_BEATS = 20
 INDEP = morphology.INDEPENDENT
 GROUP_SEED = 4                  # this many beats of one new shape make a second shape group
+ATRIA_WINDOW_S = 90.0           # s of P waves behind HRV and the score: a third of them hide under QRS complexes
 PACING_EVERY_S = 5.0            # s between two looks at the pacing evidence
 FLOOR_S = 300.0                 # s of beat distances behind the rate floor
 SPIKE_UV, SPIKE_CHANNELS = 200.0, 6
@@ -143,6 +145,11 @@ class Monitor:
         self.pacing = pacing.context(self.detection, profile)
         self._pacing_t = None
         self._group_measure: dict = {}  # shape group -> measure() of its average beat
+        # With a complete AV block the sinus node still follows the nervous system: its P waves
+        # stand in for the beats in HRV, the stress score and the guided tests (atria.py)
+        self.atria = AtrialRhythm(self.breathing)
+        self.atria_used = False
+        self.atria_why = None
         self._nn_rr: deque = deque(maxlen=8)
         self._rhythm: dict = {}
         self._last_n = None
@@ -241,16 +248,34 @@ class Monitor:
         out["rhythm"] = self._rhythm = self._rhythm_now(now, out)
         out["breathing"] = self._breathing_now(now)
         out["rhythm"]["follows_breath"] = self._follows_breath(out["breathing"])
-        out["hrv"] = self._hrv_now(now, td)
+        out["atrial"] = self._atrial_now(now)
+        if self.atria_used:
+            series = self.atria.intervals()
+            a_end, a_pp, a_normal = series
+            a_min = a_end > now - ATRIA_WINDOW_S
+            td = time_domain(a_pp[a_min], a_normal[a_min]) if a_min.sum() >= 10 else None
+            out["hrv"] = self._hrv_now(now, td, series)
+            out["hrv"]["window_s"] = ATRIA_WINDOW_S
+        else:
+            out["hrv"] = self._hrv_now(now, td)
 
         recent = [b for b in self.beats if b.t > now - WINDOW_S and b.kind not in (None, "U")]
         odd = sum(b.kind not in NOT_ODD for b in recent) / len(recent) if recent else 0.0
-        now_stats = {"hr": out["hr_minute"], "rmssd_ms": td["rmssd_ms"] if td else None,
-                     "n_normal": td["n"] if td else 0}
+        if self.atria_used and td is None:   # the rate alone, from every P to P distance seen
+            rate = self.atria.hr(now - ATRIA_WINDOW_S, now)
+            td = {"mean_hr": rate, "rmssd_ms": None, "n": 0} if rate else None
+        now_stats = {"hr": round(td["mean_hr"], 1) if self.atria_used and td else out["hr_minute"],
+                     "rmssd_ms": td["rmssd_ms"] if td else None, "n_normal": td["n"] if td else 0}
+        if (self.atria_used and self.baseline and self.baseline.get("source") == "provisional"
+                and self.baseline.get("basis", "beats") != "atria"):
+            self.baseline = None      # a provisional baseline of the beats: make one of the P waves instead
         if self.baseline is None and self.protocol is None:
             self._try_provisional_baseline(now)
-        out["state"] = stress.score(now_stats, self.baseline, out["breathing"]["rate"], odd,
-                                    paced=self.pacing["paced"], paced_share=out["rhythm"]["paced_share"])
+        if self.atria_used:   # the sinus node: scored as a heart without a pacemaker, against a P wave baseline
+            out["state"] = stress.score(now_stats, self.baseline, out["breathing"]["rate"], 0.0, basis="atria")
+        else:
+            out["state"] = stress.score(now_stats, self.baseline, out["breathing"]["rate"], odd,
+                                        paced=self.pacing["paced"], paced_share=out["rhythm"]["paced_share"])
         out["pacing"] = self.pacing_summary()
 
         self._run_protocol(now)
@@ -541,20 +566,8 @@ class Monitor:
 
     def baseline_from(self, t0: float, t1: float) -> dict | None:
         """Heart rate, RMSSD and their spread in calm rest between t0 and t1."""
-        s = self.stats(t0, t1)
-        if s is None or s["rmssd_ms"] is None or s["share_normal"] < 0.8 or s["covered_s"] < 0.85 * (t1 - t0):
-            return None
-        parts = [self.stats(a, a + 30) for a in np.arange(t0, t1 - 29, 30)]
-        parts = [p for p in parts if p and p["rmssd_ms"]]
-        ln_sd = float(np.std([np.log(p["rmssd_ms"]) for p in parts], ddof=1)) if len(parts) >= 3 else None
-        hr_sd = float(np.std([p["hr"] for p in parts], ddof=1)) if len(parts) >= 3 else None
-        breathing = self.breathing(t0, t1)
-        return {"hr": round(s["hr"], 1), "rmssd_ms": round(s["rmssd_ms"], 1), "sdnn_ms": round(s["sdnn_ms"], 1),
-                "ln_rmssd": round(float(np.log(s["rmssd_ms"])), 3),
-                "ln_rmssd_sd": round(max(ln_sd or 0.0, stress.MIN_LN_SD), 3),
-                "hr_sd": round(max(hr_sd or 0.0, stress.MIN_HR_SD), 2),
-                "breathing": None if breathing is None else round(breathing, 1),
-                "beats": s["n"], "share_normal": round(s["share_normal"], 2)}
+        b = stress.baseline_from(self, t0, t1)
+        return None if b is None else {**b, "basis": "beats"}
 
     # ---- the parts of tick() -------------------------------------------------------
 
@@ -609,6 +622,16 @@ class Monitor:
                 out["paced_note"] = ("The pacemaker sets the heart rate, so it does not follow the breath: "
                                      "breathing is read from the size and direction of the QRS only, and "
                                      "resonance is left out.")
+                if self.atria_used:   # the sinus node still swings with the breath
+                    a_end, a_pp, a_normal = self.atria.intervals()
+                    pp = np.where(a_normal, a_pp, np.nan)
+                    rsa = respiration.breathing(a_end, {"rsa": pp}, now)["by_method"].get("rsa")
+                    if rsa is not None:
+                        out["by_method"]["rsa"] = rsa
+                    out.update(respiration.resonance(a_end, pp, now))
+                    out["paced_note"] = ("The pacemaker sets the ventricles, so the breathing rate is read from the size "
+                                         "and direction of the QRS. The heart rate swing and resonance come from your "
+                                         "P waves: your sinus node still follows the breath.")
             else:
                 out.update(respiration.breathing(t, {"rsa": rr, "amplitude": amp, "axis": axis}, now))
                 out.update(respiration.resonance(t, rr, now))
@@ -623,8 +646,9 @@ class Monitor:
         rsa = breathing["by_method"].get("rsa")
         return bool(rsa and breathing["rate"] and abs(rsa - breathing["rate"]) <= 3 and (breathing["clarity"] or 0) >= 0.3)
 
-    def _hrv_now(self, now, td):
-        end, rr, normal, _, _ = self._series
+    def _hrv_now(self, now, td, series=None):
+        """series: (end, intervals, normal) to read from instead of the beats (the P waves)."""
+        end, rr, normal = series if series is not None else self._series[:3]
         out = {"window_s": WINDOW_S}
         for key in ("mean_nn_ms", "sdnn_ms", "rmssd_ms", "pnn50", "sd1_ms", "sd2_ms", "n"):
             v = td.get(key) if td else None
@@ -641,7 +665,11 @@ class Monitor:
         pair = normal[:-1] & normal[1:] & (end[1:] > now - FREQ_S)
         out["poincare"] = np.round(np.c_[rr[:-1][pair], rr[1:][pair]] * 1000).astype(int).tolist()
         out["note"] = None
-        if self.pacing["paced"]:
+        out["basis"] = "beats" if series is None else "atria"
+        if series is not None:
+            out["note"] = ("From your P waves: with the AV block your sinus node still follows your nervous system, "
+                           "while the pacemaker sets the ventricles. A little less precise than from R peaks.")
+        elif self.pacing["paced"]:
             if (out["n"] or 0) < 20:
                 for key in ("mean_nn_ms", "sdnn_ms", "rmssd_ms", "pnn50", "sd1_ms", "sd2_ms", "lf_ms2", "hf_ms2", "lf_hf"):
                     out[key] = None
@@ -663,6 +691,11 @@ class Monitor:
     def _try_provisional_baseline(self, now):
         if not self.beats or now - self.beats[0].t < BASELINE_S:
             return
+        if self.atria_used:
+            b = self.atria.baseline_from(now - BASELINE_S, now)
+            if b:
+                self.baseline = {**b, "source": "provisional"}
+            return
         recent = [b for b in self.beats if b.t > now - BASELINE_S and b.kind not in (None, "U")]
         if recent and sum(b.kind in ("P", "F") for b in recent) > 0.1 * len(recent):
             return   # never a baseline from paced stretches
@@ -676,6 +709,7 @@ class Monitor:
         """What the person said about their pacemaker (or None). Applies at once."""
         self.profile = profile
         self._apply_pacing()
+        self.atria_used, self.atria_why = self._use_atria(self.now)
 
     def _update_pacing(self, now):
         if now - getattr(self, "_shape_t", -1e9) >= 15.0:   # the shape of each group, for the pacing site
@@ -683,6 +717,25 @@ class Monitor:
             self.report()
         self.detection = pacing.detect(self._pacing_features(now))
         self._apply_pacing()
+        self.atria_used, self.atria_why = self._use_atria(now)
+
+    def _use_atria(self, now) -> tuple[bool, str | None]:
+        """Whether the P waves stand in for the beats, and why not if they don't."""
+        ctx = self.pacing
+        if not ctx["paced"]:
+            return False, None
+        reason = (ctx.get("profile") or {}).get("reason")
+        if ctx.get("af"):
+            return False, "The atria fibrillate: there are no P waves to read the sinus node from."
+        if reason == "sinus-node":
+            return False, "Your pacemaker is for a slow sinus node, so its P waves don't show your nervous system well."
+        if reason not in (None, "av-block") or ctx.get("av") != "independent":
+            return False, None
+        share = self.atria.found_share(now - WINDOW_S, now)
+        if share is None or share < MIN_FOUND:
+            return False, (f"Only {share:.0%} of your P waves were found in the last minute: the signal is too "
+                           "noisy to read the sinus node from them." if share is not None else None)
+        return True, None
 
     def _apply_pacing(self):
         self.pacing = pacing.context(self.detection, self.profile)
@@ -731,6 +784,12 @@ class Monitor:
             out["spike_group"] = Counter(b.group for b in spiked).most_common(1)[0][0]
         out["shape"] = dict(self._group_measure)
         out.update(self._p_analysis())
+        # one look of 30 s can be unclear (e.g. two P waves to three beats, in step): keep the last answer a minute
+        av = out.get("av") or {}
+        if av.get("av"):
+            self._av_seen = (now, av)
+        elif getattr(self, "_av_seen", None) and now - self._av_seen[0] <= 60:
+            out["av"] = {**self._av_seen[1], "p_count": av.get("p_count", 0)}
         if out["af_share"] is not None:   # smoothed: one 30 s look is not enough to tell
             prev = getattr(self, "_af_share", None)
             self._af_share = out["af_share"] if prev is None else 0.7 * prev + 0.3 * out["af_share"]
@@ -760,8 +819,13 @@ class Monitor:
         first = int(self._n[0])
         leads = self._clean @ MATRIX.T
         r, groups, blank = [], [], []
+        newest = (first + len(leads)) / self.fs
         for b in self.beats:
-            if b.kind in (None, "U") or not first <= b.n < first + len(leads):
+            if not first <= b.n < first + len(leads) or b.kind == "U":
+                continue
+            if b.kind is None:          # not classified yet: its QRS-T is still in the residual
+                blank.append(b.n - first)
+                newest = min(newest, b.t)
                 continue
             if b.kind == "X" and not b.amp_ok:
                 continue          # a small "beat" is most often a P wave: it stays in the residual
@@ -774,8 +838,19 @@ class Monitor:
             return {"av": None, "af_share": None}
         resid = pacing.residual(leads, self.fs, r, groups, blank)
         p = pacing.p_waves(resid, self.fs)
+        self.atria.add((first + pacing.refine_p(resid, self.fs, p)) / self.fs, lo=first / self.fs + 1.0, hi=newest - 0.6)
         av = pacing.av_relation(p / self.fs, np.array(r) / self.fs, len(leads) / self.fs)
         return {"av": av, "af_share": round(pacing.af_share(resid, self.fs, r, p), 3)}
+
+    def _atrial_now(self, now) -> dict:
+        """The sinus node from the P waves: rate, HRV of the last minute, and whether it is used."""
+        s = self.atria.stats(now - ATRIA_WINDOW_S, now)
+        share = self.atria.found_share(now - WINDOW_S, now)
+        return {"used": self.atria_used, "why_not": self.atria_why,
+                "rate": round(s["hr"], 1) if s else None,
+                "rmssd_ms": None if not s or s["rmssd_ms"] is None else round(s["rmssd_ms"], 1),
+                "sdnn_ms": round(s["sdnn_ms"], 1) if s else None, "n": s["n"] if s else 0,
+                "found_share": None if share is None else round(share, 2)}
 
     def pacing_summary(self) -> dict:
         """The pacing context for the summary and /status, with the beat counts of the last minute."""
@@ -814,6 +889,7 @@ class Monitor:
         if p.kind == "resting" and result.get("ok") and result.get("rmssd_ms") is not None:
             self.baseline = {k: result[k] for k in ("hr", "rmssd_ms", "sdnn_ms", "ln_rmssd", "ln_rmssd_sd",
                                                      "hr_sd", "breathing", "beats", "share_normal")}
+            self.baseline["basis"] = result.get("basis", "beats")
             self.baseline["source"] = "resting check"
             self.baseline["posture"] = result.get("posture")
         self.protocol = None
