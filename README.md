@@ -310,14 +310,30 @@ The two lights at the top of the ECG page say whether the page reaches the hub a
 
 With the real board the ECG lead goes on channel 1, and the safety rule is the same as for EEG: battery only, see [docs/safety.md](docs/safety.md).
 
+### Three ways to look at the heart
+
+The ECG page has three tabs:
+
+| Tab | What you do | What you get |
+|---|---|---|
+| **Live** | Watch the stream | The filtered ECG with a dot on every heartbeat, the heart rate of the last five minutes, and what the last minute says: heart rate, beats that did not fit the rhythm, heart rate variability (RMSSD, SDNN) |
+| **Resting ECG** | Lie still for 2, 5 or 10 minutes, like the ECG at the doctor's | A report: heart rate (mean, lowest, highest), a 10 s rhythm strip on ECG paper, heart rate variability with its charts, the average heartbeat, and any pauses, early beats, or fast or slow stretches |
+| **Holter** | Keep the electrodes on for 1 to 48 hours and go about your day | The same report for the whole recording, plus the heart rate over the day, an hour by hour table and an event list. Click an event, or any moment of the heart rate chart, to see the ECG strip at that time |
+
+Recordings are kept in `recordings/ecg/` (the raw ECG channel and its JSON sidecar, see [`sessions.py`](apps/hub/src/hub/sessions.py)); each tab lists the earlier ones. The report is computed the first time it is opened and stored next to the recording.
+
+A Holter recording runs in the hub on the laptop, not on the Pi. The laptop has to stay on and awake and within WiFi range of the Pi for the whole recording; if the connection drops, the gap is noted and left out of the analysis. The power bank has to last as long as the recording.
+
+All of this comes from one lead and a few simple rules. The report describes a recording; it is not a diagnosis, and it is no replacement for a hospital ECG (12 leads and a doctor reading them).
+
 ### How it fits together
 
 ```
 PiEEG Server on the Pi          ws://tina.local:1616, raw samples at 250 Hz
         │
         ▼
-hub on the laptop               reads the stream, runs the ECG pipeline
-        │                       ws://localhost:8000/stream/ecg  and  /status
+hub on the laptop               reads the stream, runs the ECG pipeline, records and analyses
+        │                       ws://localhost:8000/stream/ecg, /status and /sessions
         ▼
 page in the browser             http://localhost:5173
 ```
@@ -326,21 +342,22 @@ page in the browser             http://localhost:5173
 |---|---|---|
 | Stream client | [`packages/pieeg-io`](packages/pieeg-io/src/pieeg_io/stream.py) | Reads PiEEG Server, reconnects by itself |
 | Filters | [`packages/biosignal`](packages/biosignal/src/biosignal/filters.py) | Bandpass and notch that give the same result on a live stream and on a recording. Shared by every project |
-| ECG pipeline | [`packages/ecg`](packages/ecg/src/ecg/pipeline.py) | Picks the ECG channel, removes breathing drift and mains hum. Beat detection, heart rate variability and stress measures go here next |
-| Hub | [`apps/hub`](apps/hub/src/hub/main.py) | Runs the pipeline on every batch of new samples and sends the result to the page, 25 times per second |
-| Page | [`apps/web`](apps/web/src/projects/ecg/EcgPage.tsx) | Draws the filtered and the raw trace |
+| ECG pipeline | [`packages/ecg`](packages/ecg/src/ecg/pipeline.py) | Picks the ECG channel, removes breathing drift and mains hum, finds the heartbeats ([`beats.py`](packages/ecg/src/ecg/beats.py)) |
+| ECG analysis | [`packages/ecg`](packages/ecg/src/ecg/analysis.py) | Heart rate, rhythm, heart rate variability ([`hrv.py`](packages/ecg/src/ecg/hrv.py)) and events of a whole recording, five minutes at a time, so a full day needs little memory. [`live.py`](packages/ecg/src/ecg/live.py) does the same for the last minute of the stream |
+| Hub | [`apps/hub`](apps/hub/src/hub/main.py) | Runs the pipeline on every batch of new samples and sends the result to the page, 25 times per second. Records resting ECGs and Holter recordings ([`sessions.py`](apps/hub/src/hub/sessions.py)) |
+| Page | [`apps/web`](apps/web/src/projects/ecg/EcgPage.tsx) | The Live, Resting ECG and Holter tabs, and the reports |
 
 Like `record.py`, the hub switches PiEEG Server's filters off while it runs and back on when it stops, so the pipeline always starts from the raw signal.
 
 ### Settings
 
-[`configs/ecg.yaml`](configs/ecg.yaml) holds the channel, the bandpass and the notch frequency. Change it and restart the hub. A misspelled setting stops the hub with a message that names it.
+[`configs/ecg.yaml`](configs/ecg.yaml) holds the channel, the bandpass and the notch frequency, and the limits the reports use for fast and slow stretches and for pauses. Change it and restart the hub. A misspelled setting stops the hub with a message that names it.
 
 ### Adding a dashboard
 
 1. A package in `packages/<signal>/` with its pipeline, built from the shared filters, and a settings file in `configs/`.
 2. A stream in the hub next to `/stream/ecg`.
-3. A page in `apps/web/src/projects/<signal>/`, and its `page` set in [`apps/web/src/projects/index.ts`](apps/web/src/projects/index.ts). The card on the start page then opens it instead of showing "Coming soon".
+3. A page in `apps/web/src/projects/<signal>/`, and its `page` set in [`apps/web/src/projects/index.ts`](apps/web/src/projects/index.ts). The card on the start page then opens it instead of showing "Coming soon". The page gets the rest of the address as `path` (`#/ecg/holter` gives `["holter"]`) for its own tabs.
 
 ---
 

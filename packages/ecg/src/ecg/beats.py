@@ -28,6 +28,7 @@ REFRACTORY_S = 0.25      # s, no two beats closer than this (240 beats per minut
 LOOK_BACK_S = 0.20       # s before a bump in which the R peak is looked up
 LEARN_S = 2.0            # s of signal used to set the first levels
 WEAK_KEPT_S = 3.0        # s, how long a bump that was too small is remembered
+STAND_OUT = 3.5          # a beat's bump is at least this many times the usual noise bump
 RELEARN_S = 4.0          # s without a beat: the levels no longer fit, learn them again
 MISSED_AFTER = 1.66      # times the usual beat distance: look again for a weaker beat
 
@@ -94,7 +95,7 @@ class BeatDetector:
             first = f[:self._learn]
             if len(first) == 0 or first.max() <= 0:
                 return self._trim(upto)
-            self._signal, self._noise = 0.25 * first.max(), 0.5 * first.mean()
+            self._signal, self._noise = self._levels(first)
 
         lo = self._done - self._start
         if upto > lo:
@@ -110,7 +111,7 @@ class BeatDetector:
                 if pos - self._quiet_from > RELEARN_S * self.fs:
                     # e.g. after a burst of noise that pushed the levels far above the beats
                     recent = f[max(0, i - self._learn):i + 1]
-                    self._signal, self._noise = 0.25 * recent.max(), 0.5 * recent.mean()
+                    self._signal, self._noise = self._levels(recent)
                     self._quiet_from = pos
                 if height > self._threshold():
                     self._accept(pos, height, beats, heights, weight=0.125)
@@ -120,8 +121,16 @@ class BeatDetector:
         self._trim(upto)
         return np.array(beats), np.array(heights)
 
+    @staticmethod
+    def _levels(feature):
+        """First guess of the beat level and the noise level from two seconds of signal.
+        The median is what the signal does between the beats."""
+        return 0.25 * float(feature.max()), 1.5 * float(np.median(feature))
+
     def _threshold(self):
-        return self._noise + 0.25 * (self._signal - self._noise)
+        # The second part keeps noise alone from passing as beats: with no electrode on
+        # the skin all bumps are about the same size, and none stands out from the rest.
+        return max(self._noise + 0.25 * (self._signal - self._noise), STAND_OUT * self._noise)
 
     def _look_again(self, pos, beats, heights):
         """A beat is overdue: take the biggest of the bumps that were too small."""
@@ -134,7 +143,7 @@ class BeatDetector:
         if not weak:
             return
         p, h = max(weak, key=lambda item: item[1])
-        if h > 0.5 * self._threshold():
+        if h > max(0.5 * self._threshold(), STAND_OUT * self._noise):
             self._accept(p, h, beats, heights, weight=0.25)
 
     def _accept(self, pos, height, beats, heights, weight):
