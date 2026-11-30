@@ -90,7 +90,7 @@ PiEEG Server turns each 3 byte value into microvolts and broadcasts JSON. The ex
 
 Before the first sample, each connection gets a welcome message: `{"status": "connected", "sample_rate": 250, "channels": 8, "filter": true, "notch_filter": false, "notch_freq": 60.0, ...}`.
 
-**Recording** (`code/record.py`): `recordings/<YYYYMMDD_HHMMSS>_<subject>_<label>.csv`, written sample by sample while recording
+**Recording** (`pieeg-record`): `recordings/<YYYYMMDD_HHMMSS>_<subject>_<label>.csv`, written sample by sample while recording
 
 ```
 t,n,ch1,ch2,ch3,ch4,ch5,ch6,ch7,ch8
@@ -136,7 +136,7 @@ plus a sidecar with the same name and `.json` (shortened):
 | `possibly_filtered_samples` | `[first_n, last_n]` ranges where another client had switched a server filter on |
 | `montage`, `electrodes` | Set with `--montage fp1`, `fp1_fp2`, `bare_skin` or `none`, or your own with `--electrodes "ch1=Fp1,ref=M1,bias=M2"` |
 
-If the WiFi drops, the recording still ends at the planned time by the Pi's clock, so a 60 s block stays 60 s, with the gap documented. [Mission 3](missions.md#mission-3-make-it-nwb) turns CSV + JSON into an NWB file.
+If the WiFi drops, the recording still ends at the planned time by the Pi's clock, so a 60 s block stays 60 s, with the gap documented.
 
 ## Electrode positions (10-20 system)
 

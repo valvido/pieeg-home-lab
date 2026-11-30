@@ -24,7 +24,7 @@
         data-note="On your laptop: open a terminal, paste this, press Enter.">TERMINAL</button>
       <button type="button" aria-pressed="false" data-cmd="http://tina.local:1617"
         data-note="The dashboard, in any browser on the same WiFi. Press Connect.">DASHBOARD</button>
-      <button type="button" aria-pressed="false" data-cmd="python code/live_view.py"
+      <button type="button" aria-pressed="false" data-cmd="uv run eeg-live-view"
         data-note="From the pieeg-home-lab repo on your laptop, for your own analysis.">PYTHON</button>
     </div>
     <div class="cmd prompt"><button class="copy" type="button">Copy</button><pre id="hero-cmd">ssh jure@tina.local</pre></div>
@@ -440,8 +440,8 @@ curl -s http://127.0.0.1:1616/api/info</pre></div>
       <h3>Start and verify</h3>
       <p>Nothing to start: PiEEG Server runs as a service and comes up with the Pi, about a minute after
         power. Power goes in last, after the stickers and clips are on. Then, from the laptop:</p>
-      <div class="cmd"><button class="copy" type="button">Copy</button><pre>python check_setup.py --noise-test</pre></div>
-      <p class="expect">From <code>pieeg-home-lab/code</code> with the venv active. Every line <b>[ok]</b>
+      <div class="cmd"><button class="copy" type="button">Copy</button><pre>uv run pieeg-check-setup --noise-test</pre></div>
+      <p class="expect">From the <code>pieeg-home-lab</code> folder. Every line <b>[ok]</b>
         means WiFi, Pi, server, 8 channel mode and board all work; the first <b>[FAIL]</b> names the broken
         link. Or on the Pi itself: <code>pieeg-server doctor</code>, expect <b>All checks passed</b>.</p>
       <p class="expect">Then open <code>http://tina.local:1617</code> and press Connect. It should show
@@ -469,7 +469,7 @@ curl -s http://127.0.0.1:1616/api/info</pre></div>
 
     <li>
       <h3>Record and keep</h3>
-      <div class="cmd"><button class="copy" type="button">Copy</button><pre>python record.py --seconds 60 --label eyes_closed</pre></div>
+      <div class="cmd"><button class="copy" type="button">Copy</button><pre>uv run pieeg-record --seconds 60 --label eyes_closed</pre></div>
       <p class="expect">From <code>pieeg-home-lab/code</code> on the laptop. It writes
         <code>recordings/&lt;date&gt;_sub-01_eyes_closed.csv</code> plus a <code>.json</code> sidecar with the
         montage, the filter state and every gap, switches the server's filters off while it records so the

@@ -38,8 +38,8 @@ To do once the board arrives. Pi off, board on all 40 pins, powerbank with the k
 | # | Check | Command | Pass when |
 |---|---|---|---|
 | 1 | Power | `ssh jure@tina.local vcgencmd get_throttled` (a minute after boot) | `throttled=0x0` |
-| 2 | Whole chain and board noise | `python check_setup.py --noise-test --markdown ../docs/validation-board.md` | every line `[ok]` |
+| 2 | Whole chain and board noise | `uv run pieeg-check-setup --noise-test --markdown docs/validation-board.md` | every line `[ok]` |
 | 3 | First test with electrodes | [first test](first-test.md) | blinks show as big spikes on channel 1 |
-| 4 | Alpha | `python record.py --seconds 60 --label eyes_open`, then `--label eyes_closed`, then `python spectrum.py recordings/*eyes_open.csv recordings/*eyes_closed.csv --save ../docs/images/validation-alpha.png` | eyes closed shows more power at 8 to 13 Hz |
+| 4 | Alpha | `uv run pieeg-record --seconds 60 --label eyes_open`, then `--label eyes_closed`, then `uv run eeg-spectrum recordings/*eyes_open.csv recordings/*eyes_closed.csv --save ../docs/images/validation-alpha.png` | eyes closed shows more power at 8 to 13 Hz |
 
 Step 2 writes its results table to `docs/validation-board.md`. Add the alpha plot and the numbers `spectrum.py` prints, and part 2 is done.

@@ -71,8 +71,8 @@ Each lead is about 40 cm: jumper plus clip cable. Both positions below reach all
 ## 6. Setup check (optional, 10 seconds)
 
 ```bash
-cd pieeg-home-lab/code && source .venv/bin/activate
-python check_setup.py --noise-test
+cd pieeg-home-lab
+uv run pieeg-check-setup --noise-test
 ```
 
 Every line `[ok]` means WiFi, Pi, server and board work together. The noise part is PiEEG's official check: the chip shorts its own inputs, and every channel under 5 µV RMS means the board is healthy, whatever the stickers are doing. While it runs, every program reading the stream gets that shorted signal, so never run it during a recording. If a line fails, it names the problem, see [troubleshooting](troubleshooting.md).
@@ -112,4 +112,4 @@ Channels 2 to 8 have nothing connected and look like noise. That's normal.
 2. Unclip, peel off the stickers and throw them away. They're single use.
 3. Recharge the powerbank (with nothing connected to the Pi).
 
-Next: record yourself with `code/record.py` and start [Mission 1](missions.md).
+Next: record yourself with `uv run pieeg-record` and start [Mission 1](missions.md).

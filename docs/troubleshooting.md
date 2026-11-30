@@ -3,7 +3,7 @@
 Start with two checks, they narrow down almost everything:
 
 ```bash
-python check_setup.py --noise-test                     # from code/ on the laptop: WiFi, Pi, server, board
+uv run pieeg-check-setup --noise-test                     # from the repository root on the laptop: WiFi, Pi, server, board
 ssh jure@tina.local "pieeg-server doctor"       # on the Pi: SPI, GPIO, service, ports
 ```
 
@@ -14,7 +14,7 @@ ssh jure@tina.local "pieeg-server doctor"       # on the Pi: SPI, GPIO, service,
 PiEEG Server runs and answers (the dashboard opens, `check_setup.py` passes everything up to `Samples`), but no data arrives: every channel flat in the dashboard, `record.py` says "no samples arrived".
 
 1. Unplug the power. Is the PiEEG-8 pressed onto **all 40 pins**, none visible at either end, pin 1 on pin 1?
-2. Power on, wait a minute, run `python check_setup.py` again.
+2. Power on, wait a minute, run `uv run pieeg-check-setup` again.
 3. Still nothing: `ssh jure@tina.local "journalctl -u pieeg-server -n 40"` and look for errors.
 
 Without a mounted board this is exactly what happens, so it's also what the Pi shows before the PiEEG-8 arrives. Note: PiEEG Server's own noise test reports "Device OK" even when it collected zero samples. `self_test.py` and `check_setup.py` check the sample count and say "no usable test" instead.
@@ -48,7 +48,7 @@ Macs and Windows 10 or 11 resolve `.local` names out of the box, but some router
 - Router page (often http://192.168.1.1 or http://192.168.0.1) → list of connected devices → `tina`
 - Or via a working SSH session: `hostname -I`
 
-Then `http://<ip>:1617` and `python live_view.py --host <ip>`.
+Then `http://<ip>:1617` and `uv run eeg-live-view --host <ip>`.
 
 ## PiEEG Server
 
@@ -70,7 +70,7 @@ Then `http://<ip>:1617` and `python live_view.py --host <ip>`.
 | A recording has almost no 50 Hz and looks smooth | It was recorded with the server filters on. Check `data_filtering` in its `.json`. `record.py` records raw unless you pass `--keep-server-filters` |
 | `complete: false` in the sidecar | Samples are missing (gaps), the server restarted, or you stopped early. `end_reason` and `events` say which |
 | A few seconds of almost flat signal on every channel | Someone ran `self_test.py` (or the dashboard's noise test) during the recording. The inputs were shorted inside the chip for those seconds |
-| `CERTIFICATE_VERIFY_FAILED` in `get_example_data.py` | Python from python.org on a Mac. `pip install -r requirements.txt` again (it brings `certifi`), or run **Install Certificates.command** in the Python folder under Applications |
+| `CERTIFICATE_VERIFY_FAILED` in `get_example_data.py` | Python from python.org on a Mac. `uv sync` again (it brings `certifi`), or run **Install Certificates.command** in the Python folder under Applications |
 
 ## Signal
 

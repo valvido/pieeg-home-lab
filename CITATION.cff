@@ -1,14 +1,14 @@
 cff-version: 1.2.0
 message: "If you use this starter kit, please cite it and the PiEEG hardware paper."
 title: "PiEEG Home Lab"
-abstract: "Starter kit for 8-channel EEG with the PiEEG-8 shield on a Raspberry Pi: setup guide, wiring, live streaming, recording, spectral analysis and NWB conversion exercises."
+abstract: "Starter kit for 8-channel EEG with the PiEEG-8 shield on a Raspberry Pi: setup guide, wiring, live streaming, recording and spectral analysis exercises."
 type: software
 license: MIT
 authors:
   - family-names: "Vidović"
     given-names: "Valentina"
 repository-code: "https://github.com/jurecerkez-code/pieeg-home-lab"
-keywords: [EEG, BCI, Raspberry Pi, ADS1299, PiEEG, NWB, neuroscience]
+keywords: [EEG, BCI, Raspberry Pi, ADS1299, PiEEG, neuroscience]
 references:
   - type: conference-paper
     title: "Raspberry PI Shield – for measure EEG (PIEEG)"

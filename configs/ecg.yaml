@@ -1,0 +1,10 @@
+# ECG pipeline settings (packages/ecg/src/ecg/config.py). The hub reads this file at start.
+channel: 1              # board input the ECG lead is on, 1 to 8
+bandpass: [0.5, 40.0]   # Hz. 0.5 keeps the T wave and removes the breathing drift
+bandpass_order: 4
+notch: 50.0             # Hz, mains hum. null switches it off
+notch_q: 30.0
+# What the analysis of a recording points out (none of it is a diagnosis)
+fast_bpm: 100.0         # beats per minute. Above this for 30 s: listed as a fast episode
+slow_bpm: 50.0          # below this for 30 s: listed as a slow episode
+pause_s: 2.0            # s between two beats, from here on listed as a pause

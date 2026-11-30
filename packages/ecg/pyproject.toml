@@ -1,0 +1,20 @@
+[project]
+name = "ecg"
+version = "0.1.0"
+description = "ECG pipeline: preprocessing, and later beat detection, HRV and stress"
+requires-python = ">=3.10"
+dependencies = [
+    "biosignal",
+    "numpy>=2.0",
+    "pyyaml>=6.0",
+]
+
+[tool.uv.sources]
+biosignal = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ecg"]

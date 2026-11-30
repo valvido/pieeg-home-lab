@@ -9,8 +9,8 @@ Each mission is small enough for one evening. Do them in order or not, they're y
 Before anyone wears electrodes, work with real PiEEG recordings. PiEEG publishes three example files from their own hardware. One command downloads them and converts them to this repo's format:
 
 ```bash
-python get_example_data.py
-python spectrum.py recordings/example_*.csv
+uv run pieeg-example-data
+uv run eeg-spectrum recordings/example_*.csv
 ```
 
 | File | What's in it |
@@ -35,13 +35,13 @@ For more practice data, [OpenNeuro](https://openneuro.org/) has hundreds of huma
 Every socket in the flat runs at 50 Hz and your body picks it up like an antenna. On a raw signal it can be bigger than the brain waves. This kit runs on battery, which removes most of that hum before it reaches the file, so the mission uses a recording that has plenty of it: PiEEG's `example_dry.csv` from Mission 0, made with dry electrodes and real mains pickup.
 
 ```bash
-python get_example_data.py dry
-python mission_1_notch.py recordings/example_dry.csv
+uv run pieeg-example-data dry
+uv run python missions/mission_1_notch.py recordings/example_dry.csv
 ```
 
-Fill in `remove_mains()` in [`code/mission_1_notch.py`](../code/mission_1_notch.py). Done when both checks print **PASS**: the 50 Hz peak above the noise floor reduced by more than 95 %, alpha changed by less than 10 %.
+Fill in `remove_mains()` in [`missions/mission_1_notch.py`](../missions/mission_1_notch.py). Done when both checks print **PASS**: the 50 Hz peak above the noise floor reduced by more than 95 %, alpha changed by less than 10 %.
 
-Then try it on your own data: `python record.py --seconds 60 --label hum_test` and the script on that file. `record.py` records raw (it switches PiEEG Server's filters off while it records), so whatever hum your setup has is in the file. If there is almost none, the script says `SKIP` instead of judging, which is itself a result worth a line in the notebook: battery power did the filter's job. To see the hum anyway, record 30 s with **no electrodes on anyone** and the cables hanging free: open inputs pick up the room's 50 Hz like antennas.
+Then try it on your own data: `uv run pieeg-record --seconds 60 --label hum_test` and the script on that file. `record.py` records raw (it switches PiEEG Server's filters off while it records), so whatever hum your setup has is in the file. If there is almost none, the script says `SKIP` instead of judging, which is itself a result worth a line in the notebook: battery power did the filter's job. To see the hum anyway, record 30 s with **no electrodes on anyone** and the cables hanging free: open inputs pick up the room's 50 Hz like antennas.
 
 <details><summary>Hints</summary>
 
@@ -58,40 +58,14 @@ Then try it on your own data: `python record.py --seconds 60 --label hum_test` a
 Your individual alpha frequency (IAF) is a personal number, usually somewhere between 8 and 12 Hz.
 
 ```bash
-python record.py --seconds 60 --label eyes_open
-python record.py --seconds 60 --label eyes_closed
-python spectrum.py recordings/*eyes_open.csv recordings/*eyes_closed.csv
+uv run pieeg-record --seconds 60 --label eyes_open
+uv run pieeg-record --seconds 60 --label eyes_closed
+uv run eeg-spectrum recordings/*eyes_open.csv recordings/*eyes_closed.csv
 ```
 
 Done when you know your peak to 0.5 Hz and the eyes closed power is clearly higher than eyes open.
 
 Bonus: blocks of 30 s open / 30 s closed in one recording, then a spectrogram (`scipy.signal.spectrogram`) where you can see alpha switch on and off.
-
----
-
-## Mission 3: make it NWB
-
-[Neurodata Without Borders](https://www.nwb.org/) is the standard format neuroscience labs use to share data.
-
-```bash
-python mission_3_nwb.py recordings/<file>.csv
-nwbinspector nwb/
-```
-
-The converter in [`code/mission_3_nwb.py`](../code/mission_3_nwb.py) is done. `nwbinspector` reports no critical issues on the converted example datasets, and the numbers in the file are the numbers in the recording when it is read back.
-
-What it writes:
-
-- **Subject, device and electrodes from the sidecar**: subject id, electrode positions per channel, `data_filtering` in the series' `filtering` field.
-- **`ElectricalSeries` in volts.** The CSV stays in microvolts and `conversion=1e-6` does the step, so nothing is rescaled on disk.
-- **Gaps and maybes marked.** A jump in the sample counter, and the ranges `possibly_filtered_samples` names, become invalid time intervals tagged with the reason. Anyone analysing the file can skip them.
-- **Unknown metadata is written as unknown.** NWB has no value for "not recorded": when the sidecar has no `subject_age` and `subject_sex`, the file gets `U` and an open age range `/`, and the inspector still passes. Real values from the sidecar are written instead.
-
-<details><summary>What is still open</summary>
-
-- `record.py` does not yet ask for the subject's age and sex, so every file carries the unknown form. One flag each would fix it.
-
-</details>
 
 ---
 
@@ -106,10 +80,10 @@ You have 60 stickers and 10 clip cables, but stickers only hold on skin without 
 | E3 | left temple, at the outer corner of the eye | LOC / near F7 | horizontal eye movements |
 | E4 | right temple, at the outer corner of the eye | ROC / near F8 | horizontal eye movements, opposite sign |
 
-Record with `--montage bare_skin`, so the sidecar (and later the NWB file) knows where each channel was:
+Record with `--montage bare_skin`, so the sidecar knows where each channel was:
 
 ```bash
-python record.py --montage bare_skin --seconds 60 --label eye_movements
+uv run pieeg-record --montage bare_skin --seconds 60 --label eye_movements
 ```
 
 Tasks:

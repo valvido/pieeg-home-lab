@@ -23,7 +23,7 @@ No monitor or keyboard needed. Laptop and Pi only have to be on the same WiFi.
 | What | How |
 |---|---|
 | **The graphical view** | The **dashboard**, in any browser: **[http://tina.local:1617](http://tina.local:1617)** |
-| Python | The scripts in `code/` run on the laptop and read the stream over WiFi ([README, Code](../README.md#code)) |
+| Python | The code in `packages/` runs on the laptop and read the stream over WiFi ([README, Code](../README.md#code)) |
 | A terminal on the Pi | `ssh jure@tina.local`, in Terminal on a Mac or PowerShell on Windows |
 
 If you also push to this repository from the laptop, GitHub wants a personal access token instead of the account password. On a Mac, `git config --global credential.helper osxkeychain` makes git remember it after the first push; on Windows, Git for Windows does the same by default.
@@ -34,11 +34,11 @@ If `tina.local` doesn't resolve, use the Pi's IP address instead (router page, o
 
 ## Check that it works
 
-From `code/` on the laptop, after the [code setup](../README.md#setup-once):
+From the repository root on the laptop, after the [code setup](../README.md#setup-once):
 
 ```bash
-python check_setup.py                 # about 10 seconds, changes nothing on the Pi
-python check_setup.py --noise-test    # also PiEEG's board noise test, with the PiEEG-8 mounted
+uv run pieeg-check-setup                 # about 10 seconds, changes nothing on the Pi
+uv run pieeg-check-setup --noise-test    # also PiEEG's board noise test, with the PiEEG-8 mounted
 ```
 
 It checks the whole chain in order: the Pi's address, PiEEG Server and its version, the dashboard, 8 channel mode, real hardware (not mock mode), and samples arriving at about 250 per second. Every line `[ok]` means the setup is complete. Without the PiEEG-8 mounted, the line `Samples` fails: the server runs, but no data comes from the board.
@@ -135,8 +135,8 @@ vcgencmd get_throttled                  # throttled=0x0, see power above
 Then from the laptop, with the PiEEG-8 mounted:
 
 ```bash
-cd pieeg-home-lab/code && source .venv/bin/activate
-python check_setup.py --noise-test      # every line [ok]
+cd pieeg-home-lab
+uv run pieeg-check-setup --noise-test      # every line [ok]
 ```
 
 Open **http://tina.local:1617** in the browser and click **Connect**. The dashboard must show **8** channels. Sixteen means step 4 didn't apply.

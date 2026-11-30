@@ -1,0 +1,34 @@
+[project]
+name = "pieeg-home-lab"
+version = "0.1.0"
+description = "PiEEG Home Lab: the kit's code, shared signal processing and the projects built on it"
+requires-python = ">=3.10"
+dependencies = [
+    "pieeg-io",
+    "biosignal",
+    "eeg",
+    "ecg",
+    "hub",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=8",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*", "apps/hub"]
+
+[tool.uv.sources]
+pieeg-io = { workspace = true }
+biosignal = { workspace = true }
+eeg = { workspace = true }
+ecg = { workspace = true }
+hub = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

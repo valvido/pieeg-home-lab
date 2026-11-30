@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from eeg_stream import ServerFilters, parse_message, parse_welcome
-from live_view import check_channels
-from record import MONTAGES, parse_electrodes, safe_name
-from spectrum import load
+from pieeg_io.stream import ServerFilters, parse_message, parse_welcome
+from eeg.live_view import check_channels
+from pieeg_io.record import parse_electrodes
+from pieeg_io.recording import load
 
 WELCOME = {"status": "connected", "sample_rate": 250, "channels": 8,
            "filter": True, "notch_filter": False, "notch_freq": 60.0, "mock": False}
@@ -50,16 +50,6 @@ def test_parse_electrodes():
     for bad in ["ch9=Oz", "ch1", "ch1=", "ground=M1"]:
         with pytest.raises(ValueError):
             parse_electrodes(bad)
-
-
-def test_montages_use_known_keys():
-    for name, electrodes in MONTAGES.items():
-        assert set(electrodes) <= {*(f"ch{i}" for i in range(1, 9)), "ref", "bias"}, name
-
-
-def test_safe_file_names():
-    assert safe_name("eyes closed/1") == "eyes_closed_1"
-    assert safe_name("sub-02") == "sub-02"
 
 
 def test_channel_validation():

@@ -6,12 +6,12 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Hardware](https://img.shields.io/badge/hardware-PiEEG--8%20·%20ADS1299-f2b84b)
 ![Host](https://img.shields.io/badge/host-Raspberry%20Pi%203-c51a4a)
-![Data](https://img.shields.io/badge/data-CSV%20·%20NWB-8a2be2)
+![Data](https://img.shields.io/badge/data-CSV%20·%20JSON-8a2be2)
 ![Not a medical device](https://img.shields.io/badge/not%20a-medical%20device-lightgrey)
 
 **An EEG lab on a Raspberry Pi. Stick, clip, plug in, see your brain.**
 
-[Equipment](docs/equipment.md) · [Step by step](#step-by-step) · [How it works](docs/how-it-works.md) · [Code](#code) · [Missions](docs/missions.md) · [Troubleshooting](docs/troubleshooting.md)
+[Equipment](docs/equipment.md) · [Step by step](#step-by-step) · [How it works](docs/how-it-works.md) · [Code](#code) · [Dashboard](#dashboard) · [Missions](docs/missions.md) · [Troubleshooting](docs/troubleshooting.md)
 
 </div>
 
@@ -24,17 +24,20 @@
 3. [Safety](#safety)
 4. [Step by step](#step-by-step): from the box to your first alpha wave
 5. [Code](#code): live view, recording and analysis on the laptop
-6. [Missions](#missions)
-7. [Repository structure](#repository-structure)
-8. [References and citation](#references-and-citation)
+6. [Dashboard](#dashboard): the signal live in the browser, starting with the heart
+7. [Missions](#missions)
+8. [Repository structure](#repository-structure)
+9. [References and citation](#references-and-citation)
 
 ---
 
 ## Overview
 
-This kit records EEG with the open source **[PiEEG-8](https://docs.pieeg.com/hardware/devices/pieeg-8/)** shield, built around the Texas Instruments **ADS1299**, the same 24 bit biopotential converter used in OpenBCI and many research amplifiers. The Raspberry Pi runs **[PiEEG Server](https://github.com/pieeg-club/PiEEG-server)** and streams 250 samples per second over WiFi. Everything else happens on the laptop: a browser dashboard for the first look, and Python for live plots, recording, spectral analysis and conversion to the **[NWB](https://www.nwb.org/)** research data standard.
+This kit records EEG with the open source **[PiEEG-8](https://docs.pieeg.com/hardware/devices/pieeg-8/)** shield, built around the Texas Instruments **ADS1299**, the same 24 bit biopotential converter used in OpenBCI and many research amplifiers. The Raspberry Pi runs **[PiEEG Server](https://github.com/pieeg-club/PiEEG-server)** and streams 250 samples per second over WiFi. Everything else happens on the laptop: a browser dashboard for the first look, and Python for live plots, recording and spectral analysis.
 
 There's no EEG cap in this kit on purpose. It starts with electrode stickers on skin without hair (forehead and behind the ears), which is enough for blinks, eye movements, muscle activity and the alpha rhythm. More channels on bare skin (temples, eye corners) are [Mission 4](docs/missions.md#mission-4-more-channels-on-bare-skin). Positions through hair need dry electrodes, a later upgrade.
+
+The same board measures more than the brain. The repository is organised so that every signal gets its own project on top of shared code: one client for the stream, one set of filters, one hub and one [dashboard in the browser](#dashboard). The heart (ECG) is the first project; brain (EEG) and muscle (EMG) dashboards follow.
 
 <img src="docs/images/system.png" alt="System overview: electrodes, PiEEG-8 on Raspberry Pi, powerbank, WiFi, laptop" width="100%">
 
@@ -44,7 +47,8 @@ There's no EEG cap in this kit on purpose. It starts with electrode stickers on 
 | Resolution / rate | 24 bit, 250 Hz |
 | Electrodes | Ag/AgCl stickers, forehead and mastoids |
 | Power | Battery only (powerbank) |
-| Analysis | Python 3.10+, NumPy, SciPy, Matplotlib, PyNWB |
+| Analysis | Python 3.10+, NumPy, SciPy, Matplotlib |
+| Dashboard | FastAPI hub on the laptop, React page in the browser, everything on localhost |
 | Status | Pi, PiEEG Server, code and tests validated on 31 October 2026. The PiEEG-8 itself has not been on this Pi yet, so everything the board does (noise test, first alpha) is written from PiEEG's documentation and awaits part 2 of [docs/validation.md](docs/validation.md) |
 
 ---
@@ -163,7 +167,7 @@ The first time, type `yes` to trust the Pi, then the Pi's password (nothing appe
 On the laptop, after the [code setup](#code):
 
 ```bash
-python check_setup.py --noise-test
+uv run pieeg-check-setup --noise-test
 ```
 
 Checks the whole chain in one go: WiFi, Pi, PiEEG Server, 8 channel mode, samples from the board, and PiEEG's official noise check, where the ADS1299 shorts its own inputs and measures what's left. Every line `[ok]` means the hardware is ready, whatever the stickers are doing. The noise check shorts the inputs for every program reading the stream for a few seconds, so never run it during a recording.
@@ -213,36 +217,16 @@ The Pi handles the hardware. Your Python runs on the laptop and reads the live s
 
 ### Setup (once)
 
-```bash
-python3 --version          # 3.10 or newer
-```
-
-If it's older or missing, install Python 3.12 from [python.org](https://www.python.org/downloads/macos/) or with `brew install python@3.12`. Homebrew installs it as `python3.12` and leaves `python3` pointing at the old one, so with Homebrew write `python3.12` instead of `python3` in the next block.
+The code is installed with [uv](https://docs.astral.sh/uv/), which also brings the right Python (3.10 or newer) if the laptop has none.
 
 ```bash
+brew install uv            # macOS. Other systems: https://docs.astral.sh/uv/getting-started/installation/
 git clone https://github.com/jurecerkez-code/pieeg-home-lab.git
-cd pieeg-home-lab/code
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+cd pieeg-home-lab
+uv sync
 ```
 
-`requirements-lock.txt` holds the exact versions the tests passed with. If a future release ever breaks something: `pip install -r requirements-lock.txt`.
-
-<details><summary>On Windows</summary>
-
-Install Python from [python.org](https://www.python.org/downloads/windows/), then in PowerShell:
-
-```powershell
-git clone https://github.com/jurecerkez-code/pieeg-home-lab.git
-cd pieeg-home-lab\code
-py -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python check_setup.py
-```
-
-Start every script with `.venv\Scripts\python` instead of `python`. `tina.local` works on Windows 10 and 11.
-</details>
+`uv sync` installs everything into `.venv` with the exact versions in `uv.lock`, the ones the tests passed with. Every command below starts with `uv run` and is run from the `pieeg-home-lab` folder. On Windows the commands are the same in PowerShell, and `tina.local` works on Windows 10 and 11.
 
 > [!IMPORTANT]
 > The first time Python connects to the Pi, macOS asks **"Allow Python to find devices on your local network?"** Click **Allow**. Missed it? System Settings → Privacy & Security → Local Network → turn on Terminal.
@@ -250,56 +234,113 @@ Start every script with `.venv\Scripts\python` instead of `python`. `tina.local`
 ### Run
 
 ```bash
-source .venv/bin/activate
-python live_view.py                                     # live traces + running spectrum (channels 1 and 2)
-python record.py --seconds 60 --label eyes_open         # → recordings/*.csv + .json (add --subject sub-02 for someone else)
-python record.py --seconds 60 --label eyes_closed
-python spectrum.py recordings/*eyes_open.csv recordings/*eyes_closed.csv
+uv run eeg-live-view                                           # live traces + running spectrum (channels 1 and 2)
+uv run pieeg-record --seconds 60 --label eyes_open             # → recordings/*.csv + .json (add --subject sub-02 for someone else)
+uv run pieeg-record --seconds 60 --label eyes_closed
+uv run eeg-spectrum recordings/*eyes_open.csv recordings/*eyes_closed.csv
 ```
 
-`record.py` always records the raw signal: it switches PiEEG Server's filters off while it records and back on afterwards. It writes every sample to disk as it arrives, reconnects by itself if the WiFi drops, and notes every gap and event in the `.json` sidecar. `python record.py --help` lists the options (electrode positions, notes, more).
+`record.py` always records the raw signal: it switches PiEEG Server's filters off while it records and back on afterwards. It writes every sample to disk as it arrives, reconnects by itself if the WiFi drops, and notes every gap and event in the `.json` sidecar. `uv run pieeg-record --help` lists the options (electrode positions, notes, more).
 
 ### Without hardware
 
 Real recordings from PiEEG, converted to this repo's format:
 
 ```bash
-python get_example_data.py                                   # → recordings/example_*.csv
-python spectrum.py recordings/example_*.csv
+uv run pieeg-example-data                                   # → recordings/example_*.csv
+uv run eeg-spectrum recordings/example_*.csv
 ```
 
 Or a live simulated stream:
 
 ```bash
-python simulate.py                     # Terminal tab 1: fake PiEEG (alpha, blinks, 50 Hz hum)
-python live_view.py --host localhost   # Terminal tab 2 (⌘T)
+uv run pieeg-simulate                     # Terminal tab 1: fake PiEEG (alpha, blinks, 50 Hz hum)
+uv run eeg-live-view --host localhost   # Terminal tab 2 (⌘T)
 ```
 
-| Script | Purpose |
-|---|---|
-| [`check_setup.py`](code/check_setup.py) | Checks laptop, WiFi, Pi, PiEEG Server and board in one go, names the first broken link |
-| [`eeg_stream.py`](code/eeg_stream.py) | Client for the PiEEG Server WebSocket stream (`ws://tina.local:1616`), reconnects by itself |
-| [`live_view.py`](code/live_view.py) | Live bandpass filtered traces and a Welch spectrum |
-| [`record.py`](code/record.py) | Raw recording to CSV with a JSON metadata sidecar |
-| [`spectrum.py`](code/spectrum.py) | Power spectrum, alpha peak frequency and alpha power |
-| [`get_example_data.py`](code/get_example_data.py) | Downloads PiEEG's example recordings and converts them |
-| [`self_test.py`](code/self_test.py) | Board noise test (inputs shorted), PiEEG's official hardware check |
-| [`simulate.py`](code/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test |
-| [`mission_1_notch.py`](code/mission_1_notch.py) | Mission 1 with automatic PASS/FAIL check |
-| [`mission_3_nwb.py`](code/mission_3_nwb.py) | Mission 3 skeleton: CSV → NWB |
+| Command | Code | Purpose |
+|---|---|---|
+| `pieeg-check-setup` | [`check_setup.py`](packages/pieeg-io/src/pieeg_io/check_setup.py) | Checks laptop, WiFi, Pi, PiEEG Server and board in one go, names the first broken link |
+| | [`stream.py`](packages/pieeg-io/src/pieeg_io/stream.py) | Client for the PiEEG Server WebSocket stream (`ws://tina.local:1616`), reconnects by itself |
+| `eeg-live-view` | [`live_view.py`](packages/eeg/src/eeg/live_view.py) | Live bandpass filtered traces and a Welch spectrum |
+| `pieeg-record` | [`record.py`](packages/pieeg-io/src/pieeg_io/record.py) | Raw recording to CSV with a JSON metadata sidecar |
+| `eeg-spectrum` | [`spectrum.py`](packages/eeg/src/eeg/spectrum.py) | Power spectrum, alpha peak frequency and alpha power |
+| `pieeg-example-data` | [`get_example_data.py`](packages/pieeg-io/src/pieeg_io/get_example_data.py) | Downloads PiEEG's example recordings and converts them |
+| `pieeg-self-test` | [`self_test.py`](packages/pieeg-io/src/pieeg_io/self_test.py) | Board noise test (inputs shorted), PiEEG's official hardware check |
+| `pieeg-simulate` | [`simulate.py`](packages/pieeg-io/src/pieeg_io/simulate.py) | Simulated PiEEG Server: same stream, same filters, answers the self test. `--signal ecg` sends a heartbeat |
+| `python missions/mission_1_notch.py` | [`mission_1_notch.py`](missions/mission_1_notch.py) | Mission 1 with automatic PASS/FAIL check |
 
 Stream format, CSV columns and sidecar fields: [docs/how-it-works.md](docs/how-it-works.md#data-formats-in-this-repo).
 
 ### Tests
 
-`tests/` runs every script against the simulator: raw recordings, filters switched back on, nothing lost when the WiFi drops or the server restarts. GitHub runs them on every push (`.github/workflows/tests.yml`). Locally, from the repository root:
+`tests/` runs every script against the simulator: raw recordings, filters switched back on, nothing lost when the WiFi drops or the server restarts, and the ECG pipeline from the simulated heartbeat to the hub's stream. The page in the browser has no tests of its own; GitHub checks that it builds. GitHub runs them on every push (`.github/workflows/tests.yml`). Locally, from the repository root:
 
 ```bash
-pip install pytest
-python -m pytest tests
+uv run pytest
 ```
 
-Besides the scripts, the suite checks that the documents agree with each other: the pinned PiEEG Server version, the setup commands on the Pi's page against `docs/setup-raspberry-pi.md`, the Pi's name and ports, the electrode montage, and the citation. Run it before pushing a change to any of them.
+Besides the scripts, the suite checks that the documents agree with each other: the pinned PiEEG Server version, the setup commands on the Pi's page against `docs/setup-raspberry-pi.md`, the Pi's name and ports, and the electrode montage. Run it before pushing a change to any of them.
+
+---
+
+## Dashboard
+
+The signal live in the browser, processed by this repository's own code. This is a different page from PiEEG Server's built in dashboard at `tina.local:1617` in [step 6](#step-6--open-the-dashboard), which shows the board's signal without any of the analysis here. The start page has one card per signal. **Heart · ECG** works today; the brain (EEG) and muscle (EMG) cards are placeholders until those projects exist.
+
+<img src="docs/images/dashboard-home.png" alt="The dashboard's start page with three cards: Heart ECG with an Open link, Brain EEG and Muscle EMG marked Coming soon" width="100%">
+
+<img src="docs/images/dashboard-ecg.png" alt="The ECG dashboard: status lights for the hub and the PiEEG, the filtered ECG trace with nine heartbeats in eight seconds, and the raw signal below it" width="100%">
+
+<sub>Both screenshots show the simulated heartbeat, not a recording from a person.</sub>
+
+### Run it
+
+Once: install [Node.js](https://nodejs.org/) (`brew install node`), then `cd apps/web && npm install`.
+
+Three terminals, all starting in the `pieeg-home-lab` folder:
+
+```bash
+uv run pieeg-simulate --signal ecg     # 1: a simulated heartbeat. Leave this out with the real PiEEG
+uv run hub --pieeg-host localhost      # 2: the hub. With the real PiEEG just: uv run hub
+cd apps/web && npm run dev             # 3: the page, then open http://localhost:5173
+```
+
+The two lights at the top of the ECG page say whether the page reaches the hub and whether the hub reaches the PiEEG. If one is grey, the page says what to start.
+
+With the real board the ECG lead goes on channel 1, and the safety rule is the same as for EEG: battery only, see [docs/safety.md](docs/safety.md).
+
+### How it fits together
+
+```
+PiEEG Server on the Pi          ws://tina.local:1616, raw samples at 250 Hz
+        │
+        ▼
+hub on the laptop               reads the stream, runs the ECG pipeline
+        │                       ws://localhost:8000/stream/ecg  and  /status
+        ▼
+page in the browser             http://localhost:5173
+```
+
+| Part | Code | What it does |
+|---|---|---|
+| Stream client | [`packages/pieeg-io`](packages/pieeg-io/src/pieeg_io/stream.py) | Reads PiEEG Server, reconnects by itself |
+| Filters | [`packages/biosignal`](packages/biosignal/src/biosignal/filters.py) | Bandpass and notch that give the same result on a live stream and on a recording. Shared by every project |
+| ECG pipeline | [`packages/ecg`](packages/ecg/src/ecg/pipeline.py) | Picks the ECG channel, removes breathing drift and mains hum. Beat detection, heart rate variability and stress measures go here next |
+| Hub | [`apps/hub`](apps/hub/src/hub/main.py) | Runs the pipeline on every batch of new samples and sends the result to the page, 25 times per second |
+| Page | [`apps/web`](apps/web/src/projects/ecg/EcgPage.tsx) | Draws the filtered and the raw trace |
+
+Like `record.py`, the hub switches PiEEG Server's filters off while it runs and back on when it stops, so the pipeline always starts from the raw signal.
+
+### Settings
+
+[`configs/ecg.yaml`](configs/ecg.yaml) holds the channel, the bandpass and the notch frequency. Change it and restart the hub. A misspelled setting stops the hub with a message that names it.
+
+### Adding a dashboard
+
+1. A package in `packages/<signal>/` with its pipeline, built from the shared filters, and a settings file in `configs/`.
+2. A stream in the hub next to `/stream/ecg`.
+3. A page in `apps/web/src/projects/<signal>/`, and its `page` set in [`apps/web/src/projects/index.ts`](apps/web/src/projects/index.ts). The card on the start page then opens it instead of showing "Coming soon".
 
 ---
 
@@ -310,7 +351,6 @@ Besides the scripts, the suite checks that the documents agree with each other: 
 | 0 | **Real data first** | Your detector finds 10 chews and 10 blinks in PiEEG's example file |
 | 1 | **Kill the 50 Hz hum** | `mission_1_notch.py` prints PASS twice on PiEEG's `example_dry.csv` |
 | 2 | **Find your alpha peak** | Individual alpha frequency to 0.5 Hz, eyes open vs closed |
-| 3 | **Make it NWB** | Your recording passes `nwbinspector` |
 | 4 | **More channels on bare skin** | 4 channels incl. eye corners, a left/right eye movement plot |
 | 5 | **Read the datasheet** | Every step from 3 raw bytes to one µV value explained |
 
@@ -325,20 +365,26 @@ pieeg-home-lab/
 ├── README.md
 ├── CITATION.cff
 ├── LICENSE
-├── code/
-│   ├── check_setup.py       one command check of the whole chain
-│   ├── eeg_stream.py        WebSocket client
-│   ├── live_view.py         live plot
-│   ├── record.py            raw CSV + JSON recording
-│   ├── spectrum.py          alpha analysis
-│   ├── get_example_data.py  PiEEG example recordings
-│   ├── self_test.py         board noise test
-│   ├── simulate.py          simulated PiEEG Server, no hardware needed
-│   ├── mission_1_notch.py
-│   ├── mission_3_nwb.py
-│   ├── requirements.txt
-│   └── requirements-lock.txt  exact tested versions
-├── tests/                   pytest suite, runs against simulate.py
+├── pyproject.toml           the uv workspace: every package below, installed by `uv sync`
+├── uv.lock                  exact tested versions
+├── packages/                Python libraries, shared by all projects
+│   ├── pieeg-io/            the stream and its recordings
+│   │   └── src/pieeg_io/    stream.py, record.py, recording.py, simulate.py,
+│   │                        check_setup.py, self_test.py, get_example_data.py
+│   ├── biosignal/           signal types and filters that work live and on recordings
+│   ├── eeg/                 live_view.py, spectrum.py
+│   └── ecg/                 the ECG pipeline and its settings
+├── apps/
+│   ├── hub/                 runs the pipelines on the live stream, serves the dashboard
+│   └── web/                 the dashboard in the browser (React)
+│       └── src/
+│           ├── Home.tsx     the start page, one card per dashboard
+│           ├── projects/    index.ts lists the dashboards, one folder per dashboard (ecg/)
+│           ├── components/  the live trace and the small waveforms on the cards
+│           └── lib/         the connection to the hub
+├── configs/                 pipeline settings, one YAML per pipeline
+├── missions/                mission_1_notch.py
+├── tests/                   pytest suite, runs against the simulator
 ├── .github/workflows/       runs the tests on every push
 ├── page/                    the kit's page on the Pi (port 8080), its drawings and the script that renders them
 ├── deploy/                  how the page and the SSH welcome are installed on the Pi
@@ -365,7 +411,6 @@ pieeg-home-lab/
 - PiEEG-8 documentation: [docs.pieeg.com](https://docs.pieeg.com/hardware/devices/pieeg-8/)
 - PiEEG Python SDK: [github.com/pieeg-club/PiEEG-8](https://github.com/pieeg-club/PiEEG-8) · PiEEG Server: [github.com/pieeg-club/PiEEG-server](https://github.com/pieeg-club/PiEEG-server)
 - ADS1299 datasheet: [Texas Instruments](https://www.ti.com/lit/ds/symlink/ads1299.pdf)
-- NWB: [nwb.org](https://www.nwb.org/)
 
 If you use the PiEEG hardware in research, cite:
 

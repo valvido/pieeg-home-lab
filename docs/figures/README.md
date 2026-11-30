@@ -1,6 +1,6 @@
 # Figures
 
-Every figure in [`docs/images`](../images) is built by one script from documented sources, so each line can be checked and rebuilt.
+Every figure in [`docs/images`](../images) is built by one script from documented sources, so each line can be checked and rebuilt. The two `dashboard-*.png` files are the exception: they are screenshots of the running dashboard with the simulated heartbeat.
 
 ```bash
 cd docs/figures

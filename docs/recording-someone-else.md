@@ -13,7 +13,7 @@ In a real EEG lab the researcher and the person being recorded are two different
 2. **Screen.** Ask the participant: pacemaker or other implanted electronic device? Skin problems where the stickers go? If yes to the first, no recording without a physician's approval ([PiEEG safety](https://docs.pieeg.com/hardware/devices/pieeg-8/safety/)).
 3. **Pseudonym.** Give the participant a code like `sub-02` and use only that in file names and metadata. Never a real name. Keep the list of who is who somewhere else, or nowhere.
 4. **Consent.** If the data might ever leave your laptop, get written consent first, see [if you publish](#if-you-publish).
-5. **Prepare the rig.** Powerbank charged and unplugged from the wall, laptop charger unplugged, `python self_test.py` passes. Run the self test before the session, never during a recording.
+5. **Prepare the rig.** Powerbank charged and unplugged from the wall, laptop charger unplugged, `uv run pieeg-self-test` passes. Run the self test before the session, never during a recording.
 
 ## During the session
 
@@ -29,18 +29,18 @@ You run everything, the participant only sits.
 A simple protocol, same order every time so recordings are comparable:
 
 ```bash
-python record.py --subject sub-02 --seconds 60 --label rest_eyes_open
-python record.py --subject sub-02 --seconds 60 --label rest_eyes_closed
-python record.py --subject sub-02 --seconds 30 --label blinks_10        # 10 blinks, about every 3 s
-python record.py --subject sub-02 --seconds 30 --label jaw_clench_5     # 5 clenches
+uv run pieeg-record --subject sub-02 --seconds 60 --label rest_eyes_open
+uv run pieeg-record --subject sub-02 --seconds 60 --label rest_eyes_closed
+uv run pieeg-record --subject sub-02 --seconds 30 --label blinks_10        # 10 blinks, about every 3 s
+uv run pieeg-record --subject sub-02 --seconds 30 --label jaw_clench_5     # 5 clenches
 ```
 
-Anything unusual (sneezed at 40 s, phone rang) goes into the sidecar: `--notes "sneezed at 40 s"`. That's exactly the metadata NWB has fields for. Stop rules are in [safety](safety.md#connection-order).
+Anything unusual (sneezed at 40 s, phone rang) goes into the sidecar: `--notes "sneezed at 40 s"`. Stop rules are in [safety](safety.md#connection-order).
 
 ## After the session
 
 1. Unplug the powerbank, remove the clips, peel off the stickers.
-2. Check the files: `python spectrum.py recordings/*sub-02*`.
+2. Check the files: `uv run eeg-spectrum recordings/*sub-02*`.
 3. If the participant wants their data deleted later, delete every file with their code.
 
 ## If you publish
@@ -63,10 +63,10 @@ This isn't legal advice. For anything beyond a home project, ask the ethics boar
 
 ## The roles in this kit
 
-If you're the researcher and someone else wears the electrodes, every mission still works: the analysis, the NWB conversion and the datasheet mission don't care whose brain it is. Before anyone records, you can also start with **PiEEG's published example recordings**:
+If you're the researcher and someone else wears the electrodes, every mission still works: the analysis and the datasheet mission don't care whose brain it is. Before anyone records, you can also start with **PiEEG's published example recordings**:
 
 ```bash
-python get_example_data.py
+uv run pieeg-example-data
 ```
 
 See [Mission 0](missions.md#mission-0-real-data-first).

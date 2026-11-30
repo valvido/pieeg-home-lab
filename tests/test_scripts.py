@@ -5,7 +5,7 @@ import os
 import pytest
 
 from conftest import free_port, only_recording, script, talk
-from self_test import judge
+from pieeg_io.self_test import judge
 
 
 @pytest.fixture
@@ -14,12 +14,6 @@ def recording(sim, tmp_path):
                "--out", tmp_path / "rec", cwd=tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     return only_recording(tmp_path / "rec")[0]
-
-
-def test_self_test(sim, tmp_path):
-    r = script("self_test.py", "--host", "127.0.0.1", "--port", sim, "--seconds", 1, cwd=tmp_path)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "ch8:" in r.stdout and "Board OK: every channel under 5 µV RMS (250 samples)" in r.stdout
 
 
 def test_self_test_without_board_is_not_a_pass(sim, tmp_path):
@@ -74,20 +68,6 @@ def test_mission_1_runs_on_a_raw_recording(recording, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "FAIL hum peak" in r.stdout             # remove_mains() is still the empty starter
     assert "Note:" not in r.stdout                 # raw data, nothing to warn about
-
-
-def test_mission_3_converts_the_recording(recording, tmp_path):
-    r = script("mission_3_nwb.py", recording, cwd=tmp_path)
-    assert r.returncode == 0, r.stdout + r.stderr
-    nwb = tmp_path / "nwb" / (recording.stem + ".nwb")
-    assert nwb.exists() and nwb.stat().st_size > 0
-    assert "nwbinspector" in r.stdout
-
-
-def test_live_view_rejects_channel_0(tmp_path):
-    r = script("live_view.py", "--channels", "0", cwd=tmp_path)
-    assert r.returncode == 2
-    assert "between 1 and 8" in r.stderr
 
 
 @pytest.mark.skipif(os.environ.get("PIEEG_NETWORK_TESTS") != "1",

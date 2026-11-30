@@ -1,8 +1,9 @@
 name: tests
 
-# Runs the test suite against simulate.py (a fake PiEEG Server) on every push.
-# Python 3.10 with the minimum requirements, and Python 3.12 with the exact versions
-# in requirements-lock.txt (the 3.12 job also checks that PiEEG's example data still downloads).
+# Runs the test suite against the simulator (a fake PiEEG Server) on every push.
+# Python 3.12 with the exact versions in uv.lock (this job also checks that PiEEG's
+# example data still downloads), Python 3.10 with the newest versions that fit
+# the requirements, and a build of the dashboard.
 
 on:
   push:
@@ -18,22 +19,37 @@ jobs:
       matrix:
         include:
           - python: "3.10"
-            requirements: code/requirements.txt
+            sync: --upgrade
             network: "0"
           - python: "3.12"
-            requirements: code/requirements-lock.txt
+            sync: --locked
             network: "1"
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: ${{ matrix.requirements }}
+          enable-cache: true
       - name: Install
-        run: pip install -r ${{ matrix.requirements }} pytest
+        run: uv sync ${{ matrix.sync }}
       - name: Test
-        run: python -m pytest tests -v
+        run: uv run --no-sync pytest -v
         env:
           MPLBACKEND: Agg
           PIEEG_NETWORK_TESTS: ${{ matrix.network }}
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
